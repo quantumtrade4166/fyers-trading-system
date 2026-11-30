@@ -328,6 +328,53 @@ def test_premium_live_rolls_on_option_prices(universe):
     assert g.broker_net() == {k: -65 for k, p in g.r.book.positions.items() if p.lots}
 
 
+def test_premium_live_restart_mid_trade_resumes_seamlessly(universe, tmp_path, monkeypatch):
+    """Owner 30-Nov: deploy while NIFTY Premium live is IN TRADE - the new engine must pick up the same legs,
+    stay running, send NO orders on its own, then keep rolling + resizing as before."""
+    from live_trading_options.cepe_imbalance import test_live as TL
+    from live_trading_options.cepe_imbalance import config as C
+    monkeypatch.setattr(C, "DATA", tmp_path)
+    for k in ("WAIT_FIRST_S", "WAIT_RETRY_S", "CONFIRM_S"):
+        monkeypatch.setattr(TL.LV, k, 0.05)
+    for k in ("POLL_S", "POS_AFTER_FILL_S", "EXIT_RETRY_S"):
+        monkeypatch.setattr(TL.LV, k, 0.0)
+    name = "NIFTY_SYN2_LIVE"
+    g = TL.Rig(universe, persist=True, tmp=tmp_path)
+    g.r = g.eng.runners[name]
+    g.r.ctx.in_session = lambda now=None: True
+    g.ctx.control.set(name, True)
+    g.eng.set_params(name, {"exit_time": "15:29:00", "mtm_stop": 20000.0})
+    assert g.eng.start(name)["ok"]
+    g.move(25650)                                                  # one roll before the restart
+    legs = g.legs()
+    held = {k: p.lots for k, p in g.r.book.positions.items() if p.lots}
+    n_orders, state = len(g.r.book.orders), dict(g.r.state)
+
+    # ── the deploy: a brand-new engine on the same files, same Kotak, same arm switch ──
+    eng2 = Engine(universe, g.m, persist=True, live=g.ctx)
+    r2 = eng2.runners[name]
+    r2.ctx.in_session = lambda now=None: True
+    assert r2.running and r2.state["phase"] == "in"
+    assert {k: p.lots for k, p in r2.book.positions.items() if p.lots} == held
+    assert r2.params["mtm_stop"] == 20000.0 and r2.params["exit_time"] == "15:29:00"
+    assert r2.state.get("money_base") == state.get("money_base")
+    assert len(r2.book.orders) == n_orders and not r2.book.fault and not r2.book.pending_exit
+    eng2.refresh_subscriptions()
+    places = sum(1 for t, _ in g.k.calls if t == "place")
+    g.eng, g.r = eng2, r2
+    g.move(25650)                                                  # same prices after restart -> nothing to do
+    assert sum(1 for t, _ in g.k.calls if t == "place") == places, "restart sent orders on its own"
+    assert g.legs() == legs
+    g.move(25700)                                                  # and it keeps rolling normally
+    assert sum(1 for t, _ in g.k.calls if t == "place") > places
+    assert sum(g.legs()["CE"].values()) == sum(g.legs()["PE"].values()) == 3
+    assert g.broker_net() == {k: -65 for k, p in r2.book.positions.items() if p.lots}
+    out = eng2.set_params(name, {"lots": 2})                       # 30-Nov bug: resize after restart goes through
+    assert out["ok"] and out.get("resize"), out
+    r2.strategy.evaluate(r2.ctx)
+    assert all(v == 2 for side in g.legs().values() for v in side.values()), (g.legs(), r2.state.get("blocked"))
+
+
 def test_lots_change_in_trade_resizes_live_book(universe):
     """Owner: lots editable in the live market - 1 -> 2 lots adds on every strike (CE/PE pairs), 2 -> 1 buys back."""
     g = _live_rig(universe, "NIFTY_SYN_LIVE")

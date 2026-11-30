@@ -327,12 +327,15 @@ class Account:
             return self.limits.get("used") if self.limits.get("at") else None
 
     def free_margin(self):
-        """Kotak free margin = Net (cash + collateral) - MarginUsed, from a limits read <= 2 min old; else None."""
+        """Kotak free margin = Net, from a limits read <= 2 min old; else None.
+        Kotak's Net is ALREADY after MarginUsed (30-Nov: Net Rs 20.78L + used Rs 34.58L = the ~Rs 55L total cash
+        Kotak quotes in its own rejections). Taking used off again showed free Rs -13.8L and blocked every lots
+        increase on NIFTY Premium live."""
         with self.lock:
             lim = dict(self.limits)
         if not lim.get("at") or time.time() - lim["at"] > 120:
             return None
-        return lim.get("net", 0.0) - lim.get("used", 0.0)
+        return lim.get("net", 0.0)
 
     def lot_margin(self, c):
         """Kotak's own margin to SELL 1 lot of contract c naked (margin_required 'ordMrgn'), cached LOT_MARGIN_S.

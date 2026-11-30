@@ -100,7 +100,8 @@ class FakeKotak:
         return {"data": rows} if rows else {"stat": "Not_Ok", "errMsg": "No Data"}
 
     def limits(self):
-        return {"MarginUsed": str(self.used), "Net": "5430000", "stat": "Ok"}
+        # real Kotak: Net is what is LEFT after MarginUsed (total cash 54.3L)
+        return {"MarginUsed": str(self.used), "Net": str(5430000 - self.used), "stat": "Ok"}
 
     def quotes(self, instrument_tokens, quote_type):
         return []                                     # no depth: the book falls back to its own quote
@@ -565,6 +566,18 @@ def test_margin_check_uses_kotak_free_margin_and_lot_margin(universe):
     ok, why = bk.margin_check(many, ctx)
     assert not ok and "free" in why                               # 30 lots x 1.86L = 55.8L > 54.3L
     assert bk.margin_check([("CE", atm, "BUY", 5)], ctx) == (True, "")   # buy-backs never checked
+
+
+def test_free_margin_is_kotak_net_not_net_minus_used(universe):
+    """30-Nov: NIFTY Premium live 5 -> 6 lots was refused with 'Kotak free Rs -13,16,651' - Net (20.78L) is
+    already after MarginUsed (34.58L); subtracting used again went negative and blocked every increase."""
+    g = Rig(universe)
+    g.k.limits = lambda: {"MarginUsed": "3458624", "Net": "2077850", "stat": "Ok"}
+    g.k.margin_required = lambda **kw: {"data": {"ordMrgn": "34696.0", "stat": "Ok"}}
+    assert g.ctx.account.read_limits()
+    assert g.ctx.account.free_margin() == 2077850
+    ok, why = g.r.book.margin_check([("CE", 25900.0, "SELL", 3), ("PE", 25900.0, "SELL", 3)], g.r.ctx)
+    assert ok, why                                                # 6 lots x 34.7k = 2.1L << 20.8L free
 
 
 def test_margin_check_lets_orders_go_when_kotak_cannot_tell(universe):
