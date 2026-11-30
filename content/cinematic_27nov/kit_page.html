@@ -1,0 +1,42 @@
+<title>Reel Render Kit 27 Nov</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* layout: single narrow column, a file manifest set like a film slate */
+:root{--bg:#f4f5f7;--fg:#14171c;--muted:#5b6472;--line:#d9dde3;--accent:#a8781a;--mono:ui-monospace,"SF Mono",Consolas,monospace;--sans:Inter,system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d0f12;--fg:#e8eaee;--muted:#98a1ae;--line:#262b33;--accent:#f2c14e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0d0f12;--fg:#e8eaee;--muted:#98a1ae;--line:#262b33;--accent:#f2c14e;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--sans);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:2rem}
+main{max-width:44rem;margin:0 auto;display:grid;gap:1.5rem}
+h1{font-size:1.5rem;margin:0;text-wrap:balance}
+.eyebrow{font:600 .75rem var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--accent)}
+p{color:var(--muted);line-height:1.6;margin:0}
+.files{overflow-x:auto;border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;width:100%;font:.85rem var(--mono)}
+td,th{padding:.55rem .8rem;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{color:var(--muted);font-weight:600}
+td.n{text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}
+tr:last-child td{border-bottom:0}
+</style>
+<main>
+  <div class="eyebrow">Render kit · 27 Nov 2026 · 3840×2160 · 60 fps</div>
+  <h1>Nifty + Gold cinematic video render kit</h1>
+  <p>Files for rendering the 27-Nov trading video on the Mac. All numbers come from the real engine, terminal and broker records. Paths below are the published file paths for the Artifact read action.</p>
+  <div class="files"><table>
+    <thead><tr><th>Published path</th><th>What it is</th></tr></thead>
+    <tbody>
+      <tr><td>kit/README_MAC.md</td><td>Setup and render steps</td></tr>
+      <tr><td>kit/render60.py</td><td>60 fps renderer (workers)</td></tr>
+      <tr><td>kit/nifty_scenes.py</td><td>Opener, Nifty chart, Nifty MTM, shared look</td></tr>
+      <tr><td>kit/gold_kotak_scenes.py</td><td>Gold MTM, Kotak panel</td></tr>
+      <tr><td>kit/cairo_skia.py</td><td>Skia drawing engine (replaces pycairo)</td></tr>
+      <tr><td>kit/raw/live_book_2026-11-27.json</td><td>Gold live book, final realized P&amp;L</td></tr>
+      <tr><td>kit/raw/cepe_GOLD_quote.txt</td><td>Gold quote gap 20:40–22:50 (save as cepe_GOLD_quote.jsonl)</td></tr>
+      <tr><td>kit/raw/2026-11-27_STATE.json</td><td>Nifty engine state, option candles</td></tr>
+      <tr><td>kit/raw/2026-11-27_kotak_d.json</td><td>Live Kotak D fills</td></tr>
+      <tr><td>kit/raw/2026-11-27_mtm.txt</td><td>Nifty per-second MTM (save as 2026-11-27_mtm.jsonl)</td></tr>
+      <tr><td>kit/raw/mtm_live_2026-11-27.json</td><td>Gold live MTM</td></tr>
+      <tr><td>kit/kotak/header.png</td><td>Kotak positions header</td></tr>
+      <tr><td>kit/kotak/body.png</td><td>Kotak positions rows, stitched</td></tr>
+    </tbody>
+  </table></div>
+</main>
