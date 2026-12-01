@@ -167,6 +167,7 @@ body.sim.past #liveBtn { display: inline-block; }
     <label class="f"><span class="lbl">Recorded day</span><select id="bDay"></select></label>
     <label class="f"><span class="lbl">Rules</span><select id="bRules"><option value="syn2">Premium</option><option value="syn">Synthetic</option></select></label>
     <label class="f"><span class="lbl">Lots / strike</span><input type="number" id="bLots" min="1" max="50" value="1"></label>
+    <label class="f shapeOnly gridB"><span class="lbl">Strike grid</span><select id="bGrid"><option value="50">50s + 100s</option><option value="100">Only 100s</option></select></label>
     <label class="f shapeOnly"><span class="lbl">Strike gap (pts)</span><select id="bGap"></select></label>
     <label class="f shapeOnly"><span class="lbl">Strikes / side</span><select id="bStrikes"><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select></label>
     <label class="f shapeOnly"><span class="lbl">Start OTM</span><select id="bOtm"></select></label>
@@ -174,6 +175,10 @@ body.sim.past #liveBtn { display: inline-block; }
     <label class="f"><span class="lbl">Exit</span><input type="time" id="bExit" step="1" value="15:25:00"></label>
     <label class="f"><span class="lbl">MTM stop ₹</span><input type="number" id="bStop" min="0" step="500" value="0"></label>
     <label class="f"><span class="lbl">Profit target ₹</span><input type="number" id="bTgt" min="0" step="500" value="0"></label>
+    <label class="f" title="Profit locks switch on once the day's best MTM reaches this"><span class="lbl">Trail starts at ₹</span><input type="number" id="bLkS" min="0" step="500" value="0"></label>
+    <label class="f" title="Exit when MTM falls this far below the best (0 = off)"><span class="lbl">Trail gap ₹</span><input type="number" id="bLkG" min="0" step="500" value="0"></label>
+    <label class="f" title="Exit when MTM falls below this % of the best (needs Trail starts at; 0 = off)"><span class="lbl">Keep % of best</span><input type="number" id="bKeep" min="0" max="99" step="5" value="0"></label>
+    <label class="f" title="Once MTM has come above this, exit if it drops below it (0 = off)"><span class="lbl">Profit floor ₹</span><input type="number" id="bFloor" min="0" step="500" value="0"></label>
     <label class="f"><span class="lbl">Start at (sim)</span><input type="time" id="bStart" step="1" value="09:15:00"></label>
     <button id="simBtn" title="Recorded ticks flow like a live market; change settings while it runs">▶ Simulate live</button>
     <button id="runBtn" title="Run the whole day at once (settings fixed, or the timed changes below)">▶ Run backtest</button>
@@ -185,11 +190,16 @@ body.sim.past #liveBtn { display: inline-block; }
   <div class="grid">
     <span class="livepill" id="simPill">SIMULATOR</span>
     <label class="f"><span class="lbl">Lots / strike</span><input type="number" id="sLots" min="1" max="50"></label>
+    <label class="f sShape gridS"><span class="lbl">Strike grid</span><select id="sGrid"><option value="50">50s + 100s</option><option value="100">Only 100s</option></select></label>
     <label class="f sShape"><span class="lbl">Strike gap</span><select id="sGap"></select></label>
     <label class="f sShape"><span class="lbl">Strikes / side</span><select id="sStrikes"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
     <label class="f sShape"><span class="lbl">Start OTM</span><select id="sOtm"></select></label>
     <label class="f"><span class="lbl">MTM stop ₹</span><input type="number" id="sStop" min="0" step="500"></label>
     <label class="f"><span class="lbl">Target ₹</span><input type="number" id="sTgt" min="0" step="500"></label>
+    <label class="f"><span class="lbl">Trail starts at ₹</span><input type="number" id="sLkS" min="0" step="500"></label>
+    <label class="f"><span class="lbl">Trail gap ₹</span><input type="number" id="sLkG" min="0" step="500"></label>
+    <label class="f"><span class="lbl">Keep % of best</span><input type="number" id="sKeep" min="0" max="99" step="5"></label>
+    <label class="f"><span class="lbl">Profit floor ₹</span><input type="number" id="sFloor" min="0" step="500"></label>
     <label class="f"><span class="lbl">Exit time</span><input type="time" id="sExitT" step="1"></label>
     <button id="sApply" title="Apply the changed settings now, at this moment of the recording">Apply changes</button>
     <button id="sEnter" title="Flat: enter now at the current recording time">Enter now</button>
@@ -554,7 +564,7 @@ async function loadFileRest(clock) {
 }
 const PNAME = {lots: 'lots', strikes: 'strikes', strike_gap: 'gap', start_otm: 'start OTM', mtm_stop: 'MTM stop', profit_target: 'target'};
 const runLabel = r => `Run ${r.n} · ${r.und} ${r.date.slice(5)} · ${r.rules === 'syn2' ? 'Premium' : 'Synthetic'} · ${r.lots}L` +
-  (r.rules === 'syn2' ? ` · ${r.params.strikes || 3}× gap ${r.params.strike_gap || 'step'} OTM ${r.params.start_otm || 0}` : '') +
+  (true ? ` · ${r.params.strikes || 3}× gap ${r.params.strike_gap || 'step'} OTM ${r.params.start_otm || 0}` : '') +
   ((r.changes || []).length ? ` · ${r.changes.length} chg` : '') + ` · ${rs(r.net)}`;
 async function loadRuns() {
   try {
@@ -573,7 +583,8 @@ function fillDays() {
 }
 let REC = [];
 function gapOptions() {
-  const und = $('bUnd').value, st = und === 'NIFTY' ? 50 : 100;
+  const und = $('bUnd').value, st = und === 'NIFTY' ? +($('bGrid').value || 50) : 100;
+  document.querySelectorAll('.gridB').forEach(x => x.style.display = und === 'NIFTY' ? '' : 'none');
   const keep = +$('bGap').value;
   $('bGap').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option value="${i * st}">${i * st}</option>`).join('');
   if (keep && [...$('bGap').options].some(o => +o.value === keep)) $('bGap').value = keep;
@@ -592,8 +603,10 @@ function addChange(c = {}) {
 }
 async function runBacktest() {
   const rules = $('bRules').value, num0 = id => +$(id).value || 0;
-  const params = {mtm_stop: num0('bStop'), profit_target: num0('bTgt')};
-  if (rules === 'syn2') Object.assign(params, {strike_gap: +$('bGap').value, strikes: +$('bStrikes').value, start_otm: +$('bOtm').value});
+  const params = {mtm_stop: num0('bStop'), profit_target: num0('bTgt'), lock_start: num0('bLkS'), lock_gap: num0('bLkG'),
+                  keep_pct: num0('bKeep'), profit_floor: num0('bFloor')};
+  Object.assign(params, {strike_gap: +$('bGap').value, strikes: +$('bStrikes').value, start_otm: +$('bOtm').value});
+  if ($('bUnd').value === 'NIFTY') params.step = +$('bGrid').value;
   const changes = [...$('chg').querySelectorAll('.item')].map(el => {
     const [t, v] = el.querySelectorAll('input'), k = el.querySelector('select').value;
     return {at: t.value, set: {[k]: +v.value}};
@@ -625,18 +638,27 @@ async function simCmd(c) {
   setTimeout(simPoll, 120);
 }
 function simFill(st) {
-  const p = st.params || {}, und = st.und, step = und === 'NIFTY' ? 50 : 100;
+  const p = st.params || {}, und = st.und, step = und === 'NIFTY' ? (+p.step >= 100 ? 100 : 50) : 100;
+  $('sGrid').value = String(step); document.querySelectorAll('.gridS').forEach(x => x.style.display = und === 'NIFTY' ? '' : 'none');
+  $('sLkS').value = p.lock_start || 0; $('sLkG').value = p.lock_gap || 0; $('sKeep').value = p.keep_pct || 0; $('sFloor').value = p.profit_floor || 0;
   $('sGap').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option value="${i * step}">${i * step}</option>`).join('');
   $('sOtm').innerHTML = Array.from({length: 11}, (_, i) => `<option value="${i}">${i === 0 ? 'ATM (0)' : 'OTM ' + i}</option>`).join('');
   $('sLots').value = p.lots || 1; $('sGap').value = p.strike_gap || step; $('sStrikes').value = p.strikes || 3;
   $('sOtm').value = p.start_otm || 0; $('sStop').value = p.mtm_stop || 0; $('sTgt').value = p.profit_target || 0;
   $('sExitT').value = (p.exit_time || '15:25:00').length === 5 ? p.exit_time + ':00' : (p.exit_time || '15:25:00');
-  document.querySelectorAll('.sShape').forEach(x => x.hidden = st.rules !== 'syn2');
+  document.querySelectorAll('.sShape').forEach(x => x.hidden = false);
+}
+function simGridChanged() {                         // owner 1-Dec: gap choices follow the strike grid
+  const g = +$('sGrid').value, keep = +$('sGap').value;
+  $('sGap').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option value="${i * g}">${i * g}</option>`).join('');
+  $('sGap').value = keep % g === 0 ? keep : g;
 }
 async function startSim() {
   const rules = $('bRules').value, num0 = id => +$(id).value || 0;
-  const params = {mtm_stop: num0('bStop'), profit_target: num0('bTgt')};
-  if (rules === 'syn2') Object.assign(params, {strike_gap: +$('bGap').value, strikes: +$('bStrikes').value, start_otm: +$('bOtm').value});
+  const params = {mtm_stop: num0('bStop'), profit_target: num0('bTgt'), lock_start: num0('bLkS'), lock_gap: num0('bLkG'),
+                  keep_pct: num0('bKeep'), profit_floor: num0('bFloor')};
+  Object.assign(params, {strike_gap: +$('bGap').value, strikes: +$('bStrikes').value, start_otm: +$('bOtm').value});
+  if ($('bUnd').value === 'NIFTY') params.step = +$('bGrid').value;
   let start = $('bStart').value || '09:15:00', entry = $('bEntry').value || start;
   if (entry < start) entry = start;
   const body = {und: $('bUnd').value, date: $('bDay').value, rules, lots: +$('bLots').value || 1, start, entry,
@@ -685,7 +707,7 @@ async function simPoll() {
     if (SIMPAST == null) { T = T1; render(T, false); if (follow) fit(); }
     $('ttl').textContent = `${st.und} ${st.rules === 'syn2' ? 'Premium' : 'Synthetic'} · SIMULATOR ${st.date}`;
     const p = st.params || {};
-    $('ttlSub').textContent = `${p.lots} lot × ${st.lot} qty · ${st.rules === 'syn2' ? `${p.strikes} strikes, gap ${p.strike_gap || 'step'}, start OTM ${p.start_otm || 0} · ` : ''}` +
+    $('ttlSub').textContent = `${p.lots} lot × ${st.lot} qty · ${true ? `${p.strikes} strikes, gap ${p.strike_gap || 'step'}, start OTM ${p.start_otm || 0} · ` : ''}` +
       `net ${rs(st.net)} after charges (${rs(st.gross)} before) · ${st.adjustments} adjustments · ${st.orders} orders`;
     $('hMtm').textContent = `₹, ${p.lots} lot${p.lots > 1 ? 's' : ''} per strike`;
     $('play').textContent = st.playing ? '❚❚ Pause' : '▶ Play';
@@ -695,13 +717,17 @@ async function simPoll() {
     if (SIMPAST != null && !scrubHeld) $('simPill').textContent += ` · viewing ${hms(SIMPAST)} (live ${st.clock})`;
     const ph = st.started ? (st.phase || '') : `waiting for entry ${st.entry_at}`;
     $('simState').innerHTML = `<b>${esc(ph)}</b>${st.pending ? ' · <span class="warn">change going out…</span>' : ''}` +
+      (st.lock_floor != null ? ` · lock: exit below <b>${rs(st.lock_floor)}</b> (best ${rs(st.mtm_peak)})` : '') +
       (st.blocked ? ` · <span class="warn">${esc(st.blocked)}</span>` : '') + (st.error ? ` · <span class="warn">ERROR ${esc(st.error)}</span>` : '');
     $('sEnter').disabled = !!(st.held && (st.held.CE || st.held.PE));
   } catch (e) { /* server restarting */ } finally { simBusy = false; }
 }
 function simApply() {
   const set = {lots: +$('sLots').value || 1, mtm_stop: +$('sStop').value || 0, profit_target: +$('sTgt').value || 0, exit_time: $('sExitT').value};
-  if (SIMST && SIMST.rules === 'syn2') Object.assign(set, {strike_gap: +$('sGap').value, strikes: +$('sStrikes').value, start_otm: +$('sOtm').value});
+  if (SIMST) Object.assign(set, {strike_gap: +$('sGap').value, strikes: +$('sStrikes').value, start_otm: +$('sOtm').value});
+  Object.assign(set, {lock_start: +$('sLkS').value || 0, lock_gap: +$('sLkG').value || 0, keep_pct: +$('sKeep').value || 0, profit_floor: +$('sFloor').value || 0});
+  if (SIMST && SIMST.und === 'NIFTY') set.step = +$('sGrid').value;
+  if (set.keep_pct > 0 && !(set.lock_start > 0)) { $('simState').innerHTML = '<span class="warn">Keep % needs "Trail starts at" above 0</span>'; return; }
   const p = (SIMST && SIMST.params) || {}, diff = {};
   for (const [k, v] of Object.entries(set)) {
     const cur = k === 'exit_time' ? String(p[k] || '').padEnd(8, ':00').slice(0, 8) : p[k];
@@ -716,7 +742,9 @@ async function initBacktest() {
   $('btToggle').onclick = () => { $('bt').hidden = !$('bt').hidden; };
   gapOptions();
   $('bUnd').onchange = gapOptions;
-  $('bRules').onchange = () => document.querySelectorAll('.shapeOnly').forEach(x => x.hidden = $('bRules').value !== 'syn2');
+  $('bGrid').onchange = gapOptions;
+  $('sGrid').onchange = simGridChanged;
+  $('bRules').onchange = () => document.querySelectorAll('.shapeOnly').forEach(x => x.hidden = false);
   $('addChg').onclick = () => addChange();
   // owner 27-Nov: the screen shows the LAST run / replay, not the panel - say so as soon as a setting changes
   $('bt').addEventListener('change', e => {

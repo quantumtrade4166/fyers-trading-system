@@ -89,10 +89,13 @@ class CePeImbalance(Strategy):
         "max_spread_pct": 3.0,   # never SELL a strike whose bid-ask gap is wider than this % of its mid
         "exit_above": 0.0,       # owner 17-Nov: ATM CE + ATM PE >= this -> exit all, stopped for the day (0 = off)
         "exit_below": 0.0,       # owner 17-Nov: ATM CE + ATM PE <= this -> exit all, stopped for the day (0 = off)
+        "exit_leg_below": 0.0,   # owner 1-Dec: ANY sold leg's price < this -> exit all, stopped for the day (0 = off)
         "itm_push": 1,           # owner 18-Nov (NIFTY/SENSEX flex): a sold strike ITM vs the buffered ATM -> push back now
         "profit_target": 0.0,    # owner 18-Nov: MTM >= this (rupees) -> exit all, stopped for the day (0 = off)
         "lock_start": 0.0,       # owner 18-Nov: trailing profit lock - once the day's best MTM reaches this ...
         "lock_gap": 0.0,         # ... exit all when MTM falls this far below that best (0 = off)
+        "keep_pct": 0.0,         # owner 1-Dec: once the best reaches lock_start, exit if MTM < this % of the best (0 = off)
+        "profit_floor": 0.0,     # owner 1-Dec: once the best reaches this, exit if MTM drops below it (0 = off)
     }                            # (or 2 ticks, whichever is bigger). Buy-backs / exits are never held.
 
     @staticmethod
@@ -108,7 +111,11 @@ class CePeImbalance(Strategy):
     # ── helpers ─────────────────────────────────────────────────────────────
     @staticmethod
     def step(ctx) -> float:
-        return float(ctx.params.get("step") or C.STRIKE_STEP[ctx.name])
+        """Strike grid. Owner 1-Dec: `step` may be a multiple of the index step (NIFTY 100 = round 100s only);
+        anything else (0, 75, ...) = the index step."""
+        base = float(C.STRIKE_STEP[ctx.name])
+        v = float(ctx.params.get("step") or 0)
+        return v if v > 0 and v % base == 0 else base
 
     @classmethod
     def unit(cls, ctx) -> int:
@@ -407,6 +414,20 @@ class CePeImbalance(Strategy):
         `exit_below` (0 = off; both editable in the market). Stopped for the day, like the MTM stop."""
         cp = self.atm_straddle(ctx, atm)
         ctx.state["atm_cp"] = cp
+        lb = float(ctx.params.get("exit_leg_below") or 0)
+        if lb > 0:                                        # owner 1-Dec: a sold leg is nearly worthless -> book flat
+            legs = self.legs(ctx)
+            for kind in ("CE", "PE"):
+                for k in sorted(legs[kind]):
+                    px = self.price(ctx, ctx.contract(k, kind))
+                    if 0 < px < lb:
+                        why = f"{k:g} {kind} at {px:g} < leg exit {lb:g}"
+                        out = ctx.book.exit_all("leg exit: " + why)
+                        ctx.state["phase"] = "stopped"
+                        ctx.state["blocked"] = f"EXITED: {why} - stopped for the day (Start to trade again)"
+                        ctx.log("level_exit", why=why, mtm=ctx.book.mtm()["total"], exits=len(out))
+                        ctx.save()
+                        return True
         hi, lo = float(ctx.params.get("exit_above") or 0), float(ctx.params.get("exit_below") or 0)
         if cp is None or not ((hi > 0 and cp >= hi) or (lo > 0 and cp <= lo)):
             return False
@@ -429,12 +450,21 @@ class CePeImbalance(Strategy):
         ctx.state["mtm_peak"] = peak
         tgt = float(ctx.params.get("profit_target") or 0)
         ls, gap = float(ctx.params.get("lock_start") or 0), float(ctx.params.get("lock_gap") or 0)
-        ctx.state["lock_floor"] = (peak - gap) if ls > 0 and gap > 0 and peak >= ls else None
+        kp, pf = float(ctx.params.get("keep_pct") or 0), float(ctx.params.get("profit_floor") or 0)
+        floors = []                                       # (floor, reason) - the highest one is the lock
+        if ls > 0 and gap > 0 and peak >= ls:
+            floors.append((peak - gap, f"fell {gap:,.0f} below the day's best {peak:,.0f}"))
+        if ls > 0 and kp > 0 and peak >= ls:              # owner 1-Dec: keep X% of the best
+            floors.append((peak * kp / 100.0, f"fell below {kp:g}% of the day's best {peak:,.0f}"))
+        if pf > 0 and peak >= pf:                         # owner 1-Dec: profit came above this, then dropped below
+            floors.append((pf, f"dropped below the profit floor {pf:,.0f} (best {peak:,.0f})"))
+        top = max(floors) if floors else None
+        ctx.state["lock_floor"] = top[0] if top else None
         why = None
         if tgt > 0 and m >= tgt and not (base is not None and base >= tgt):
             why = f"profit target: MTM {m:,.0f} >= {tgt:,.0f}"
-        elif ctx.state["lock_floor"] is not None and m <= ctx.state["lock_floor"]:
-            why = f"profit lock: MTM {m:,.0f} fell {gap:,.0f} below the day's best {peak:,.0f}"
+        elif top and m <= top[0]:
+            why = f"profit lock: MTM {m:,.0f} {top[1]}"
         if not why:
             return False
         out = ctx.book.exit_all(why)

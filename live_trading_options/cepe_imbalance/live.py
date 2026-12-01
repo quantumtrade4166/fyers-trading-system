@@ -863,7 +863,11 @@ class KotakLiveBook(PaperBook):
             return True, "margin unknown"
         need = per * lots
         if need > free:
-            return False, f"needs ~Rs {need:,.0f} ({lots} new lots x Rs {per:,.0f}), Kotak free Rs {free:,.0f}"
+            # owner 1-Dec-2026 09:16 (expiry day: Kotak quoted Rs 2.31L per lot, entry skipped although margin was
+            # enough): "remove the margin setting, I will decide the margin myself" - never block, just log it
+            log.warning("%s margin check (not blocking): needs ~Rs %s (%d new lots x Rs %s), Kotak free Rs %s",
+                        self.name, f"{need:,.0f}", lots, f"{per:,.0f}", f"{free:,.0f}")
+            return True, f"margin not checked (estimate ~Rs {need:,.0f} vs free Rs {free:,.0f})"
         return True, f"needs ~Rs {need:,.0f}, free Rs {free:,.0f}"
 
     def exit_all(self, reason: str = "exit all") -> list:

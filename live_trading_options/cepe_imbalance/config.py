@@ -120,7 +120,7 @@ LIVE_BOOKS = ("NIFTY", "SENSEX")
 LIVE_DEFAULT_PARAMS = {"lots": 1, "mtm_stop": 5000.0}       # owner 16-Nov: 1 lot, max loss Rs 5,000 per index
 LIVE_AUTO_TIME = "09:16"                                    # owner 16-Nov: auto-start 09:16, only when ARMED
 LIVE_AUTO_DEFAULT = True
-LIVE_MAX_LOTS = 10                                          # typo guard on the live lots box
+LIVE_MAX_LOTS = 50                                          # typo guard on the live lots box
 LIVE_TAG = "cpek"                                           # Kotak order-tag prefix (unique tag per order)
 
 

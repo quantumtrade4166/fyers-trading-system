@@ -38,7 +38,9 @@ FRAME_EVERY = 1.0                # recording seconds between chart frames (x spe
 EVENTS = ("adjust", "params", "reshape_skipped", "exit_time", "stop_loss", "profit_exit", "level_exit", "stop",
           "blocked", "entry_recentre")
 CONTROL = {"lots": int, "strike_gap": float, "strikes": int, "start_otm": int, "mtm_stop": float,
-           "profit_target": float, "exit_time": str, "buffer": float}
+           "profit_target": float, "exit_time": str, "buffer": float,
+           # owner 1-Dec: profit locks + strike grid (NIFTY 100 = round 100s only), same as the live ALGO tab
+           "lock_start": float, "lock_gap": float, "keep_pct": float, "profit_floor": float, "step": int}
 
 
 # rewind = restore a saved copy of the whole book + market; the runner holds locks, which copy as new locks
@@ -302,8 +304,10 @@ class Sim:
             "jumping": self.jump_to is not None, "rewinding": self.rewinding, "epoch": self.epoch, "speed": self.speed, "playing": self.playing,
             "done": self.done, "error": self.error, "phase": r.state.get("phase") or ("waiting for entry time" if not self.started else ""),
             "blocked": r.state.get("blocked"), "entry_at": hms(self.t_entry), "started": self.started,
+            "lock_floor": r.state.get("lock_floor"), "mtm_peak": r.state.get("mtm_peak"),
             "pending": bool(r.state.get("resize_to")),
-            "params": {k: p.get(k) for k in ("lots", "strike_gap", "strikes", "start_otm", "mtm_stop", "profit_target", "exit_time") if k in p},
+            "params": {k: p.get(k) for k in ("lots", "strike_gap", "strikes", "start_otm", "mtm_stop", "profit_target", "exit_time",
+                                                "lock_start", "lock_gap", "keep_pct", "profit_floor", "step") if k in p},
             "shape": r.state.get("shape"), "held": {k: len(v) for k, v in legs.items()},
             "mtm": round(mt["total"], 2), "gross": round(mt["total"], 2), "charges": ch,
             "net": round(mt["total"] - (ch or 0), 2), "orders": len(r.book.trades),

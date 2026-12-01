@@ -30,7 +30,8 @@ PORT = 8779
 sys.path.insert(0, str(ROOT))
 LOCK = threading.Lock()
 PARAM_KEYS = {"strike_gap": float, "strikes": int, "start_otm": int, "mtm_stop": float, "profit_target": float,
-              "lock_start": float, "lock_gap": float, "buffer": float}
+              "lock_start": float, "lock_gap": float, "buffer": float,
+              "keep_pct": float, "profit_floor": float, "step": int}       # owner 1-Dec
 
 
 def days():

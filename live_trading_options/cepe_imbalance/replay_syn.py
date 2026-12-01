@@ -187,7 +187,7 @@ def run_day(und, date, lots=1, buffer=5.0, entry="09:20", exit_="15:15", folder=
         saved = (EN.load_settings(und).get(und) or {}).get("params") or {}
         r.params.update({k: v for k, v in saved.items() if k in r.params})
         r.params.update(lots=lots, exit_above=0.0, exit_below=0.0, mtm_stop=0.0, profit_target=0.0, lock_start=0.0,
-                        lock_gap=0.0)                     # like-for-like with the SYN replay: no money exits
+                        lock_gap=0.0, keep_pct=0.0, profit_floor=0.0)                     # like-for-like with the SYN replay: no money exits
     r.params.update(params or {})
     lot = u.underlyings[und].lot
     started, prev, next_eval = False, None, 0.0

@@ -44,6 +44,8 @@ input.bad { border-color: var(--down); }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; background: transparent; padding: 5px 12px; font-weight: 600; color: var(--muted); }
 .seg button.on { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.seg .vtag { padding: 5px 10px; font-weight: 700; letter-spacing: .06em; font-size: 12px; color: var(--text);
+  border-right: 1px solid var(--line); display: inline-flex; align-items: center; }
 .seg button.on.lv { background: rgba(242,82,92,.16); box-shadow: inset 0 -2px 0 var(--live); }
 .sp { flex: 1; }
 @media (max-width: 600px) { .desks { font-size: 11.5px; letter-spacing: .04em; flex-wrap: wrap; } .dk { padding: 2px 4px; } }
@@ -144,9 +146,10 @@ table.chain td.sp { color: var(--dim); font-size: 11.5px; }
     <a class="dk on">ALGO</a>
   </div>
   <span class="seg" id="undSeg"><button data-u="NIFTY">NIFTY</button><button data-u="SENSEX">SENSEX</button></span>
-  <span class="seg" id="verSeg" title="Synthetic = V1 (synthetic level triggers) · Premium = V2 (option-price triggers)"><button data-v="v1">Synthetic</button><button data-v="v2">Premium</button></span>
-  <span class="seg" id="modeSeg"><button data-m="paper">PAPER</button><button data-m="live" class="lv">LIVE</button></span>
+  <!-- owner 1-Dec: Synthetic (paper + live) on the LEFT, Premium (paper + live) on the RIGHT - never side by side -->
+  <span class="seg verSeg" title="Synthetic = V1 (synthetic level triggers)"><span class="vtag">SYNTHETIC</span><button data-v="v1" data-m="paper">PAPER</button><button data-v="v1" data-m="live" class="lv">LIVE</button></span>
   <span class="sp"></span>
+  <span class="seg verSeg" title="Premium = V2 (option-price triggers)"><span class="vtag">PREMIUM</span><button data-v="v2" data-m="paper">PAPER</button><button data-v="v2" data-m="live" class="lv">LIVE</button></span>
   <span class="pill" id="feed">connecting…</span>
   <span class="badge paper" id="modeBadge">PAPER</span>
   <span class="mut" id="clock"></span>
@@ -190,6 +193,7 @@ table.chain td.sp { color: var(--dim); font-size: 11.5px; }
         <div class="set">
           <label title="Change in trade: the open book is resized at once (CE / PE pairs)"><span class="lbl">Lots per strike (live editable)</span><input type="number" id="pLots" min="1" step="1"></label>
           <label id="bufBox"><span class="lbl">Buffer (pts)</span><input type="number" id="pBuf" min="0" step="1"></label>
+          <label class="shapeBox gridBox" title="Strike grid. Only 100s = every sold strike is a round 100 (26,000 / 26,100 ...), never a 50. Change in trade: the open book is moved onto the new grid at once"><span class="lbl">Strike grid</span><select id="pGrid"><option value="50">50s + 100s</option><option value="100">Only 100s</option></select></label>
           <label class="shapeBox" title="Points between sold strikes on a side. Change in trade: the open book is re-spaced at once"><span class="lbl">Strike gap (pts)</span><select id="pGap"></select></label>
           <label class="shapeBox" title="Sold strikes per side, each with the lots above. Fewer in trade: the farthest OTM legs are bought back; more: new legs sold further out"><span class="lbl">Strikes / side</span><select id="pStrikes"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
           <label class="shapeBox" title="First sold strike = this many strikes OTM from the ATM. Change in trade: the whole book moves, centre kept"><span class="lbl">Start OTM</span><select id="pOtm"></select></label>
@@ -199,7 +203,9 @@ table.chain td.sp { color: var(--dim); font-size: 11.5px; }
           <label><span class="lbl">MTM loss ₹ (0 off)</span><input type="number" id="pStop" min="0" step="500"><span class="mut" id="pStopPct" style="font-size:11px"></span></label>
           <label><span class="lbl">Target ₹ (0 off)</span><input type="number" id="pTgt" min="0" step="500"></label>
           <label title="Trailing profit lock: once the day's best MTM reaches this, exit if MTM falls back by the trail gap"><span class="lbl">Trail starts at ₹</span><input type="number" id="pLkS" min="0" step="500"></label>
-          <label title="How far MTM may fall below the day's best before exiting (0 = trail off)"><span class="lbl">Trail gap ₹</span><input type="number" id="pLkG" min="0" step="500"><span class="mut" id="pLkInfo" style="font-size:11px"></span></label>
+          <label title="How far MTM may fall below the day's best before exiting (0 = trail off)"><span class="lbl">Trail gap ₹</span><input type="number" id="pLkG" min="0" step="500"></label>
+          <label title="Once the day's best MTM reaches 'Trail starts at', exit if MTM falls below this % of the best (0 = off). Grows by itself when lots are added"><span class="lbl">Keep % of best</span><input type="number" id="pKeep" min="0" max="100" step="5"><span class="mut" id="pKeepInfo" style="font-size:11px"></span></label>
+          <label title="Once MTM has come above this, exit if it drops below it (0 = off)"><span class="lbl">Profit floor ₹ (0 off)</span><input type="number" id="pFloor" min="0" step="500"><span class="mut" id="pLkInfo" style="font-size:11px"></span></label>
           <div class="msg"><button id="bSave">Save settings</button><span class="mut" id="pMsg"></span></div>
         </div>
       </div>
@@ -446,8 +452,14 @@ function renderMargin(r) {
   }
   const stop = +($('pStop').value || 0);
   $('pStopPct').textContent = MARGIN && stop ? `= ${num(stop / MARGIN * 100, 2)}% of margin` : '';
-  const ls = +($('pLkS').value || 0), lg = +($('pLkG').value || 0);
-  $('pLkInfo').textContent = r.lock_floor != null ? `exit below ${rs(r.lock_floor)} (best ${rs(r.mtm_peak)})` : (ls && lg ? `arms at ${rs(ls)}` : 'off');
+  const ls = +($('pLkS').value || 0), lg = +($('pLkG').value || 0), kp = +($('pKeep').value || 0), pf = +($('pFloor').value || 0);
+  const arms = [ls && (lg || kp) ? ls : 0, pf].filter(x => x > 0);
+  // owner 1-Dec: the rupee value of "Keep %" written under its box (uses the typed values, saved or not)
+  const best = r.mtm_peak != null ? +r.mtm_peak : (r.mtm ? +r.mtm.total : 0);
+  $('pKeepInfo').textContent = !kp ? 'off' : !ls ? 'needs "Trail starts at"'
+    : best >= ls ? `exits below ${rs(best * kp / 100)} (${num(kp, 0)}% of best ${rs(best)})`
+    : `arms at best ${rs(ls)} → exits below ${rs(ls * kp / 100)}`;
+  $('pLkInfo').textContent = r.lock_floor != null ? `exit below ${rs(r.lock_floor)} (best ${rs(r.mtm_peak)})` : (arms.length ? `lock arms at ${rs(Math.min(...arms))}` : 'lock off');
 }
 function renderLive(r) {
   const L = r.live, box = $('liveBox');
@@ -495,19 +507,27 @@ function gapOptions(step) {                            // strike gap choices: 1.
   $('pGap').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option value="${i * step}">${i * step}</option>`).join('');
   $('pOtm').innerHTML = Array.from({length: 11}, (_, i) => `<option value="${i}">${i === 0 ? 'ATM (0)' : 'OTM ' + i}</option>`).join('');
 }
+$('pGrid').addEventListener('change', () => {           // owner 1-Dec: gap choices follow the strike grid
+  const g = +$('pGrid').value, keep = +$('pGap').value;
+  gapOptions(g);
+  $('pGap').value = keep % g === 0 ? keep : g;
+});
 function fillParams(r) {
   const p = r.params || {};
   const step = (r.syn && r.syn.step) || (UND === 'SENSEX' ? 100 : 50);
   gapOptions(step);
-  document.querySelectorAll('.shapeBox').forEach(x => x.style.display = VER === 'v2' ? '' : 'none');
-  if (VER === 'v2') { $('pGap').value = p.strike_gap || step; $('pStrikes').value = p.strikes || 3; $('pOtm').value = p.start_otm || 0; }
+  document.querySelectorAll('.shapeBox').forEach(x => x.style.display = '');   // 1-Dec: Synthetic + Premium
+  document.querySelectorAll('.gridBox').forEach(x => x.style.display = UND === 'NIFTY' ? '' : 'none');
+  $('pGrid').value = step >= 100 ? '100' : '50';
+  { $('pGap').value = p.strike_gap || step; $('pStrikes').value = p.strikes || 3; $('pOtm').value = p.start_otm || 0; }
   $('pLots').value = p.lots; $('pBuf').value = p.buffer; $('pExit').value = hhmmss(p.exit_time);
-  $('pStop').value = p.mtm_stop; $('pTgt').value = p.profit_target; $('pLkS').value = p.lock_start; $('pLkG').value = p.lock_gap;
+  $('pStop').value = p.mtm_stop; $('pTgt').value = p.profit_target; $('pLkS').value = p.lock_start; $('pLkG').value = p.lock_gap; $('pKeep').value = p.keep_pct || 0; $('pFloor').value = p.profit_floor || 0;
   $('aOn').value = r.auto_start ? '1' : '0'; $('aTime').value = hhmmss(r.auto_time);
 }
-['pLots', 'pBuf', 'pExit', 'pStop', 'pTgt', 'pLkS', 'pLkG', 'aOn', 'aTime', 'pGap', 'pStrikes', 'pOtm'].forEach(id => {
+['pLots', 'pBuf', 'pExit', 'pStop', 'pTgt', 'pLkS', 'pLkG', 'pKeep', 'pFloor', 'aOn', 'aTime', 'pGap', 'pStrikes', 'pOtm', 'pGrid'].forEach(id => {
   const f = () => { dirty = true; $('pMsg').textContent = 'unsaved'; };
   $(id).addEventListener('input', f); $(id).addEventListener('change', f); });
+['pKeep', 'pLkS', 'pLkG', 'pFloor'].forEach(id => $(id).addEventListener('input', () => { if (ROW) renderMargin(ROW); }));
 
 // ── lower tables ───────────────────────────────────────────────────────
 async function renderLow() {
@@ -559,7 +579,7 @@ async function act(action, ask) {
   refresh();
 }
 $('bStart').onclick = () => act('start', MODE === 'live'
-  ? `START LIVE ${UND} ${VNAME()} on Kotak P?\nIt SELLS ${VER === 'v2' ? $('pStrikes').value + ' CE and ' + $('pStrikes').value + ' PE strikes (gap ' + $('pGap').value + ', start OTM ' + $('pOtm').value + ')' : 'CE and PE at ATM/OTM1/OTM2'}, ${$('pLots').value} lot(s) each, with REAL orders now.\n(Save settings first if you changed them.)`
+  ? `START LIVE ${UND} ${VNAME()} on Kotak P?\nIt SELLS ${true ? $('pStrikes').value + ' CE and ' + $('pStrikes').value + ' PE strikes (gap ' + $('pGap').value + ', start OTM ' + $('pOtm').value + ')' : 'CE and PE at ATM/OTM1/OTM2'}, ${$('pLots').value} lot(s) each, with REAL orders now.\n(Save settings first if you changed them.)`
   : `Start PAPER ${UND} ${VNAME()} now?`);
 $('bStop').onclick = () => act('stop', `Stop the rules on ${BOOK()}? Positions are kept.`);
 $('bStopExit').onclick = () => act('stop_exit', `Stop ${BOOK()} and BUY BACK every leg${MODE === 'live' ? ' with REAL orders' : ''}?`);
@@ -572,15 +592,19 @@ $('bSave').onclick = async () => {
   let bad = false;
   for (const id of ['aTime', 'pExit']) { const ok = timeOk($(id).value); $(id).classList.toggle('bad', !ok); bad = bad || !ok; }
   if (bad) { $('pMsg').textContent = 'time must be HH:MM:SS, e.g. 09:15:20'; return; }
+  if (+$('pKeep').value < 0 || +$('pKeep').value >= 100) { $('pMsg').textContent = 'Keep % must be 0-99'; return; }
+  if (+$('pKeep').value > 0 && !(+$('pLkS').value > 0)) { $('pMsg').textContent = 'Keep % needs "Trail starts at" above 0'; return; }
   $('aTime').value = hhmmss($('aTime').value); $('pExit').value = hhmmss($('pExit').value);
   const p = {lots: +$('pLots').value, buffer: +$('pBuf').value, exit_time: $('pExit').value.trim(),
-             mtm_stop: +$('pStop').value, profit_target: +$('pTgt').value, lock_start: +$('pLkS').value, lock_gap: +$('pLkG').value};
-  if (VER === 'v2') Object.assign(p, {strike_gap: +$('pGap').value, strikes: +$('pStrikes').value, start_otm: +$('pOtm').value});
+             mtm_stop: +$('pStop').value, profit_target: +$('pTgt').value, lock_start: +$('pLkS').value, lock_gap: +$('pLkG').value,
+             keep_pct: +$('pKeep').value || 0, profit_floor: +$('pFloor').value || 0};
+  Object.assign(p, {strike_gap: +$('pGap').value, strikes: +$('pStrikes').value, start_otm: +$('pOtm').value});
+  if (UND === 'NIFTY') p.step = +$('pGrid').value;
   const sh = (ROW && ROW.syn && ROW.syn.shape) || null, inTrade = ROW && ROW.book_lots;
-  const shapeChanged = VER === 'v2' && inTrade && sh && (p.strike_gap !== sh.gap || p.strikes !== sh.strikes || p.start_otm !== sh.otm);
+  const shapeChanged = inTrade && sh && (p.strike_gap !== sh.gap || p.strikes !== sh.strikes || p.start_otm !== sh.otm || (p.step && p.step !== (sh.grid || 50)));
   const lotsChanged = inTrade && p.lots !== ROW.book_lots;
-  if ((shapeChanged || lotsChanged) && !confirm(`The open book: ${sh ? `${sh.strikes} strikes, gap ${sh.gap}, start OTM ${sh.otm}, ` : ''}${ROW.book_lots} lot(s) per strike.\n` +
-      `Change to: ${VER === 'v2' ? `${p.strikes} strikes, gap ${p.strike_gap}, start OTM ${p.start_otm}, ` : ''}${p.lots} lot(s)?\n` +
+  if ((shapeChanged || lotsChanged) && !confirm(`The open book: ${sh ? `${sh.grid >= 100 ? 'only 100s, ' : ''}${sh.strikes} strikes, gap ${sh.gap}, start OTM ${sh.otm}, ` : ''}${ROW.book_lots} lot(s) per strike.\n` +
+      `Change to: ${true ? `${p.step >= 100 ? 'only 100s, ' : ''}${p.strikes} strikes, gap ${p.strike_gap}, start OTM ${p.start_otm}, ` : ''}${p.lots} lot(s)?\n` +
       `Orders go out NOW${MODE === 'live' ? ' (REAL orders; skipped if Kotak margin is short)' : ''}.`)) return;
   const j = await api(`/params/${BOOK()}`, p);
   const a = await api(`/auto/${BOOK()}`, {auto_start: $('aOn').value === '1', auto_time: $('aTime').value});
@@ -599,16 +623,14 @@ async function disarm() {
 
 // ── switches + loops ───────────────────────────────────────────────────
 function paintSwitches() {
-  document.querySelectorAll('#verSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === VER));
+  document.querySelectorAll('.verSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === VER && b.dataset.m === MODE));
   document.querySelectorAll('#undSeg button').forEach(b => b.classList.toggle('on', b.dataset.u === UND));
-  document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === MODE));
   $('modeBadge').className = 'badge ' + (MODE === 'live' ? 'live' : 'paper'); $('modeBadge').textContent = MODE === 'live' ? 'LIVE · Kotak P' : 'PAPER';
   document.title = `Algo · ${VNAME()} · ${UND} ${MODE === 'live' ? 'LIVE' : 'paper'}`;
 }
 function switched() { dirty = false; histBook = null; lastLv = ''; paintSwitches(); refresh(); loadHistory(true); renderLow(); }
 document.querySelectorAll('#undSeg button').forEach(b => b.onclick = () => { UND = b.dataset.u; lset('algo_und', UND); switched(); });
-document.querySelectorAll('#modeSeg button').forEach(b => b.onclick = () => { MODE = b.dataset.m; lset('algo_mode', MODE); switched(); });
-document.querySelectorAll('#verSeg button').forEach(b => b.onclick = () => { VER = b.dataset.v; lset('algo_ver', VER); switched(); });
+document.querySelectorAll('.verSeg button').forEach(b => b.onclick = () => { VER = b.dataset.v; MODE = b.dataset.m; lset('algo_ver', VER); lset('algo_mode', MODE); switched(); });
 
 async function refresh() {
   if (busy) return; busy = true;

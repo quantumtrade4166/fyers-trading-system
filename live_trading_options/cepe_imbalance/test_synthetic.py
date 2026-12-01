@@ -272,6 +272,36 @@ def test_v2_up_and_back(universe):
     assert len(g.actions()) == 4
 
 
+def test_v2_no_roll_on_an_exact_tie(universe):
+    """Owner 1-Dec: expiry afternoon, far strikes all at the floor price. Out and in rules on an exact tie
+    (0.15 = 0.15) made the book roll out and straight back several times a second. A tie now does nothing."""
+    g = v2(Rig(universe, 25000))
+    g.start()
+    book = g.legs()
+    n = len(g.actions())
+    floor = {(k, kind): 5.0 for k in range(24000, 26050, 50) for kind in ("CE", "PE")}   # tight quote, so not the spread guard
+    for _ in range(5):
+        g.move(25000, override=floor)
+    assert g.legs() == book and len(g.actions()) == n, g.actions()[n:]
+
+
+def test_exit_when_any_sold_leg_falls_below(universe):
+    """Owner 1-Dec: "if any leg comes below 0.7 make book flat" - off by default, then one leg under it exits all."""
+    g = v2(Rig(universe, 25000))
+    g.start()
+    far = max(g.legs()["CE"])
+    cheap = {(far, "CE"): 0.6}
+    g.move(25000, override=cheap)
+    assert g.r.state["phase"] == "in"                               # 0 = off
+    g.eng.set_params(N, {"exit_leg_below": 0.7})
+    g.move(25000, override={(far, "CE"): 0.75})
+    assert g.r.state["phase"] == "in"                               # 0.75 is not below 0.7
+    g.move(25000, override=cheap)
+    assert g.r.state["phase"] == "stopped", g.r.state.get("blocked")
+    assert g.legs() == {"CE": [], "PE": []}
+    assert "leg exit" in g.r.state["blocked"] or "< leg exit" in g.r.state["blocked"]
+
+
 def test_v2_down_mirror_and_no_early_call_in(universe):
     """Falling from the start: put out at 24975 (half way), call in only once 24950 is the ATM."""
     g = v2(Rig(universe, 25000))
@@ -343,7 +373,7 @@ def test_premium_live_restart_mid_trade_resumes_seamlessly(universe, tmp_path, m
     g.r = g.eng.runners[name]
     g.r.ctx.in_session = lambda now=None: True
     g.ctx.control.set(name, True)
-    g.eng.set_params(name, {"exit_time": "15:29:00", "mtm_stop": 20000.0})
+    g.eng.set_params(name, {"exit_time": "23:59:59", "mtm_stop": 20000.0})   # not clock-bound (failed after 15:29 IST)
     assert g.eng.start(name)["ok"]
     g.move(25650)                                                  # one roll before the restart
     legs = g.legs()
@@ -356,7 +386,7 @@ def test_premium_live_restart_mid_trade_resumes_seamlessly(universe, tmp_path, m
     r2.ctx.in_session = lambda now=None: True
     assert r2.running and r2.state["phase"] == "in"
     assert {k: p.lots for k, p in r2.book.positions.items() if p.lots} == held
-    assert r2.params["mtm_stop"] == 20000.0 and r2.params["exit_time"] == "15:29:00"
+    assert r2.params["mtm_stop"] == 20000.0 and r2.params["exit_time"] == "23:59:59"
     assert r2.state.get("money_base") == state.get("money_base")
     assert len(r2.book.orders) == n_orders and not r2.book.fault and not r2.book.pending_exit
     eng2.refresh_subscriptions()
@@ -393,14 +423,37 @@ def test_lots_change_in_trade_resizes_live_book(universe):
 
 # ── 26-Nov-2026: entry fixes (stale opening prices, slow fills, market moving during the entry) ──────────────
 
-def test_entry_waits_until_synthetic_agrees_with_index(universe):
+def test_entry_waits_until_synthetic_agrees_with_index(universe, monkeypatch):
     """09:15:10 SENSEX: option LTPs still said 83,932 while the index was 84,030 -> sold the wrong ATM."""
+    from live_trading_options.cepe_imbalance.synthetic import SynToFro
+    monkeypatch.setattr(SynToFro, "ENTRY_GAP_UNTIL", dt.time(23, 59, 59))   # as if at the opening
     g = Rig(universe, 25000, spot=25120)                 # options stale (25000), index already 25120
     g.start()
     assert g.legs() == {"CE": [], "PE": []}
     assert "entry: waiting" in (g.r.state.get("blocked") or ""), g.r.state.get("blocked")
     g.move(25120)                                        # option prices catch up
     assert g.legs() == {"CE": [25100, 25150, 25200], "PE": [25000, 25050, 25100]}, g.r.events[-3:]
+
+
+def test_entry_gap_check_only_at_the_opening(universe, monkeypatch):
+    """Owner 1-Dec: after the opening the book enters at once even if the options sit away from the index."""
+    from live_trading_options.cepe_imbalance.synthetic import SynToFro
+    monkeypatch.setattr(SynToFro, "ENTRY_GAP_UNTIL", dt.time(0, 0))         # as if mid-day
+    g = Rig(universe, 25000, spot=25120)
+    g.start()
+    assert g.legs()["CE"] and g.legs()["PE"], g.r.state.get("blocked")
+
+
+def test_entry_gap_tolerance_is_50_points(universe, monkeypatch):
+    """Owner 1-Dec: at the opening a gap up to 50 pts is fine; more than that waits."""
+    from live_trading_options.cepe_imbalance.synthetic import SynToFro
+    monkeypatch.setattr(SynToFro, "ENTRY_GAP_UNTIL", dt.time(23, 59, 59))
+    g = Rig(universe, 25000, spot=25040)                 # 40 pts off -> enters
+    g.start()
+    assert g.legs()["CE"], g.r.state.get("blocked")
+    g2 = Rig(universe, 25000, spot=25070)                # 70 pts off -> waits
+    g2.start()
+    assert g2.legs() == {"CE": [], "PE": []}
 
 
 def test_entry_recentres_when_the_market_moves_mid_entry(universe):
@@ -515,11 +568,78 @@ def test_v2_reshape_in_trade(universe):
     g.eng.set_params(g.r.name, {"lots": 2})
     g.move(25000)
     assert set(g.lots()["CE"].values()) == {2} and set(g.lots()["PE"].values()) == {2}
-    assert g.r.state["shape"] == {"gap": 100, "strikes": 2, "otm": 1}
+    assert g.r.state["shape"] == {"gap": 100, "strikes": 2, "otm": 1, "grid": 50}
     assert sum(1 for e in g.r.events if e["event"] == "adjust" and e["action"].startswith("reshape")) == 5
     g.move(25101)                                    # new shape's rules: centre 25000, gap 100 -> out + in
     assert [a.split(" (")[0] for a in g.actions()[-2:]] == ["call out", "put in"], g.actions()
     assert g.legs() == {"CE": [25150, 25250], "PE": [24950, 25050]}
+
+
+# ── Strike grid (owner 1-Dec-2026): NIFTY "Only 100s" = every sold strike a round 100 ──
+def all_100s(legs):
+    return all(k % 100 == 0 for side in legs.values() for k in side)
+
+
+def test_grid_100_entry_centres_on_a_round_100(universe):
+    g = shaped(v2(Rig(universe, 25040)), step=100)
+    g.start()
+    assert g.legs() == {"CE": [25000, 25100, 25200], "PE": [24800, 24900, 25000]}, g.legs()
+    g2 = shaped(v2(Rig(universe, 25060)), step=100, strike_gap=50.0)   # gap 50 is not on the grid -> 100
+    g2.start()
+    assert g2.legs() == {"CE": [25100, 25200, 25300], "PE": [24900, 25000, 25100]}, g2.legs()
+
+
+def test_grid_100_rolls_stay_on_round_100s(universe):
+    g = shaped(v2(Rig(universe, 25000)), step=100)
+    g.start()
+    for f in (25049, 25051, 25120, 25160, 25080, 24990, 24930, 24870, 25010):
+        g.move(f)
+        assert all_100s(g.legs()), (f, g.legs(), g.actions())
+    assert len(g.actions()) >= 3, g.actions()
+    assert g.actions()[0].startswith("call out")
+
+
+def test_grid_change_in_trade_moves_the_open_book_onto_round_100s(universe):
+    g = v2(Rig(universe, 25050))
+    g.start()
+    assert g.legs() == {"CE": [25050, 25100, 25150], "PE": [24950, 25000, 25050]}
+    g.move(25060)
+    out = g.eng.set_params(g.r.name, {"step": 100})            # in the market: re-laid at once
+    assert "resize" in out, out
+    g.move(25060)                                              # 25,050 centre -> 25,100 (nearer the synthetic)
+    assert g.legs() == {"CE": [25100, 25200, 25300], "PE": [24900, 25000, 25100]}, g.legs()
+    assert g.r.state["shape"]["grid"] == 100 and g.r.state["shape"]["gap"] == 100
+    g.eng.set_params(g.r.name, {"lots": 2})                    # lots on the new grid stay on 100s
+    g.move(25060)
+    assert all_100s(g.legs()) and set(g.lots()["CE"].values()) == {2}
+    g.eng.set_params(g.r.name, {"step": 50, "strike_gap": 50.0})   # back to 50s: centre kept, gap 50
+    g.move(25060)
+    assert g.legs() == {"CE": [25100, 25150, 25200], "PE": [25000, 25050, 25100]}, g.legs()
+
+
+def test_grid_tie_goes_to_the_side_nearer_the_synthetic(universe):
+    g = v2(Rig(universe, 25050))
+    g.start()
+    g.move(25040)
+    g.eng.set_params(g.r.name, {"step": 100})
+    g.move(25040)
+    assert g.legs() == {"CE": [25000, 25100, 25200], "PE": [24800, 24900, 25000]}, g.legs()
+
+
+def test_grid_change_on_a_book_already_on_100s_sends_nothing_but_records_the_grid(universe):
+    g = shaped(v2(Rig(universe, 25000)), strike_gap=100.0)
+    g.start()
+    legs, n = g.legs(), len(g.actions())
+    g.eng.set_params(g.r.name, {"step": 100})
+    g.move(25000)
+    assert g.legs() == legs and len(g.actions()) == n
+    assert g.r.state["shape"]["grid"] == 100
+
+
+def test_grid_not_a_multiple_of_the_index_step_is_ignored(universe):
+    g = shaped(v2(Rig(universe, 25050)), step=75)
+    g.start()
+    assert g.legs() == {"CE": [25050, 25100, 25150], "PE": [24950, 25000, 25050]}
 
 
 def test_v2_reshape_skipped_when_margin_short(universe):
@@ -540,3 +660,56 @@ def test_v2_entry_skipped_when_margin_short(universe):
     g.start()
     assert g.legs() == {"CE": [], "PE": []}
     assert "margin short" in (g.r.state.get("blocked") or "")
+
+
+# ── Synthetic (V1) gets the Premium shape: grid / gap / strikes / Start OTM (owner 1-Dec-2026) ──
+def test_v1_grid_100_entry_and_level_rules(universe):
+    """Only 100s: centre 25,000 (synthetic 25,040), gap 100. Call out at centre + half a gap + buffer (25,055)."""
+    g = shaped(Rig(universe, 25040), step=100)
+    g.start()
+    assert g.legs() == {"CE": [25000, 25100, 25200], "PE": [24800, 24900, 25000]}, g.legs()
+    g.move(25054)
+    assert g.actions() == []
+    g.move(25055)
+    assert g.legs()["CE"] == [25100, 25200, 25300], g.actions()
+    assert g.actions()[-1].startswith("call out")
+    g.move(25104)
+    assert len(g.actions()) == 1
+    g.move(25105)                                     # put in at centre + one gap + buffer
+    assert g.legs()["PE"] == [24900, 25000, 25100], g.actions()
+    assert all_100s(g.legs())
+
+
+def test_v1_gap_and_strikes(universe):
+    g = shaped(Rig(universe, 25000), strike_gap=100.0, strikes=4)
+    g.start()
+    assert g.legs() == {"CE": [25000, 25100, 25200, 25300], "PE": [24700, 24800, 24900, 25000]}
+    g.move(25054)
+    assert g.actions() == []
+    g.move(25055)
+    assert g.legs()["CE"] == [25100, 25200, 25300, 25400], g.actions()
+
+
+def test_v1_start_otm_fires_like_an_atm_book(universe):
+    g = shaped(Rig(universe, 25000), start_otm=1)
+    g.start()
+    assert g.legs() == {"CE": [25050, 25100, 25150], "PE": [24850, 24900, 24950]}
+    g.move(25029)
+    assert g.actions() == []
+    g.move(25030)                                     # centre 25,000 + 25 + 5
+    assert g.legs()["CE"] == [25100, 25150, 25200], g.actions()
+
+
+def test_v1_grid_change_in_trade_moves_the_book_onto_100s(universe):
+    g = Rig(universe, 25050)
+    g.start()
+    assert g.legs() == {"CE": [25050, 25100, 25150], "PE": [24950, 25000, 25050]}
+    g.move(25060)
+    out = g.eng.set_params(g.r.name, {"step": 100})
+    assert "resize" in out, out
+    g.move(25060)
+    assert g.legs() == {"CE": [25100, 25200, 25300], "PE": [24900, 25000, 25100]}, g.legs()
+    assert g.r.state["shape"]["grid"] == 100
+    g.eng.set_params(g.r.name, {"lots": 2})
+    g.move(25060)
+    assert all_100s(g.legs()) and set(g.lots()["CE"].values()) == {2}

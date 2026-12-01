@@ -398,6 +398,61 @@ def test_trailing_lock_follows_the_best_mtm(universe):
     assert "profit lock" in g.r.state["blocked"]
 
 
+def test_keep_pct_of_best_exits_below_that_share(universe):
+    """Owner 1-Dec: once the best reaches lock_start, exit when MTM falls below keep_pct % of the best."""
+    g = flex(Rig(universe, 9400))
+    g.eng.start(N)
+    box = [0.0]
+    _fake_mtm(g, box)
+    g.eng.set_params(N, {"lock_start": 10000, "keep_pct": 60})
+    for v in (5000, 9000, 2000):                                    # best never reached 10k: off
+        box[0] = v
+        g.move(9400)
+        assert g.r.state["phase"] == "in" and g.r.state["lock_floor"] is None
+    for v in (10000, 20000, 15000, 12500):                         # best 20k -> floor 12k
+        box[0] = v
+        g.move(9400)
+        assert g.r.state["phase"] == "in"
+    assert g.r.state["lock_floor"] == 12000
+    box[0] = 11900
+    g.move(9400)
+    assert g.r.state["phase"] == "stopped" and "60% of the day's best" in g.r.state["blocked"]
+
+
+def test_profit_floor_exits_only_after_profit_came_above_it(universe):
+    """Owner 1-Dec: floor 10k - below it from the start does nothing; once above 10k, dropping under exits."""
+    g = flex(Rig(universe, 9400))
+    g.eng.start(N)
+    box = [0.0]
+    _fake_mtm(g, box)
+    g.eng.set_params(N, {"profit_floor": 10000})
+    for v in (3000, 9999, -2000):
+        box[0] = v
+        g.move(9400)
+        assert g.r.state["phase"] == "in" and g.r.state["lock_floor"] is None
+    for v in (10500, 18000, 10001):
+        box[0] = v
+        g.move(9400)
+        assert g.r.state["phase"] == "in" and g.r.state["lock_floor"] == 10000
+    box[0] = 9800
+    g.move(9400)
+    assert g.r.state["phase"] == "stopped" and "profit floor 10,000" in g.r.state["blocked"]
+
+
+def test_highest_lock_wins_when_several_are_on(universe):
+    g = flex(Rig(universe, 9400))
+    g.eng.start(N)
+    box = [0.0]
+    _fake_mtm(g, box)
+    g.eng.set_params(N, {"lock_start": 10000, "lock_gap": 8000, "keep_pct": 50, "profit_floor": 12000})
+    box[0] = 30000
+    g.move(9400)
+    assert g.r.state["lock_floor"] == 22000                         # gap 22k > keep 15k > floor 12k
+    g.eng.set_params(N, {"lock_gap": 0, "keep_pct": 70})
+    g.move(9400)
+    assert g.r.state["lock_floor"] == 21000
+
+
 def test_target_and_lock_off_by_default_and_restart_does_not_fire_at_once(universe):
     g = flex(Rig(universe, 9400))
     g.eng.start(N)
