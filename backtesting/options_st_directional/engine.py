@@ -212,6 +212,7 @@ class DayMachine:
         th = getattr(self.cfg, "trigger_high_sl", None)
         tgt = getattr(self.cfg, "target_points", None)        # OPTIONAL test
         hsl = getattr(self.cfg, "hard_sl_points", None)       # OPTIONAL test
+        stp = getattr(self.cfg, "step_trail_points", None)    # OPTIONAL test (needs breakeven)
         if pos is None or (not x and not th and not tgt and not hsl):
             return
         bars = self.provider.minute_bars(self.day, pos["contract"], t, T)
@@ -225,6 +226,8 @@ class DayMachine:
                 continue
             armed = pos.get("be_armed_ts") is not None
             stop, why = (entry, "breakeven_stop") if armed else (trig, "trigger_high_stop")
+            if armed and pos.get("trail_stop") is not None and pos["trail_stop"] < entry:
+                stop, why = pos["trail_stop"], "trail_stop"
             if hsl and not armed and (stop is None or entry + hsl < stop):
                 stop, why = entry + hsl, "hard_sl"
             # a minute that touches both stop and target counts as the stop (worst case)
@@ -247,6 +250,20 @@ class DayMachine:
                 pos["be_armed_ts"] = m                       # active from the NEXT minute
                 self.log(m, "breakeven_armed", None, pos, minute=m.time(),
                          low=float(r.low), trigger=round(entry - x, 2))
+            if stp and (armed or pos.get("be_armed_ts") is not None):
+                # OPTIONAL test: step trail -- every further `stp` points of fall moves the
+                # stop down `stp` (entry-2S low -> stop entry-S, entry-3S -> entry-2S ...),
+                # active from the NEXT minute, never moves up.
+                steps = int((entry - float(r.low)) // stp)
+                mx = getattr(self.cfg, "step_trail_max_steps", None)
+                if mx:
+                    steps = min(steps, mx + 1)               # cap: 1 -> lock entry-S only
+                if steps >= 2:
+                    lvl = round(entry - stp * (steps - 1), 2)
+                    if pos.get("trail_stop") is None or lvl < pos["trail_stop"]:
+                        pos["trail_stop"] = lvl
+                        self.log(m, "trail_moved", None, pos, minute=m.time(), stop=lvl,
+                                 low=float(r.low))
 
 
     # ---------- the clock ----------

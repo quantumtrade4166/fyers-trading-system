@@ -31,7 +31,8 @@ sys.path.insert(0, str(ROOT))
 LOCK = threading.Lock()
 PARAM_KEYS = {"strike_gap": float, "strikes": int, "start_otm": int, "mtm_stop": float, "profit_target": float,
               "lock_start": float, "lock_gap": float, "buffer": float,
-              "keep_pct": float, "profit_floor": float, "step": int}       # owner 1-Dec
+              "keep_pct": float, "profit_floor": float, "step": int,
+              "exit_leg_below": float}       # owner 1-Dec
 
 
 def days():
@@ -99,6 +100,11 @@ def run(req):
 class H(SimpleHTTPRequestHandler):
     def __init__(self, *a, **k):
         super().__init__(*a, directory=str(HERE), **k)
+
+    def end_headers(self):
+        if not self.path.startswith("/api/"):           # owner 2-Dec: page edits show on a normal reload
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
 
     def log_message(self, fmt, *args):
         if "/api/" in (self.path or ""):

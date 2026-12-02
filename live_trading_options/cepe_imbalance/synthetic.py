@@ -53,7 +53,7 @@ class SynToFro(CePeImbalance):
         "profit_floor": 0.0,     # owner 1-Dec: once the best reaches this, exit if MTM drops below it (0 = off)
         "exit_above": 0.0,       # ATM CE + ATM PE >= this -> exit (0 = off)
         "exit_below": 0.0,       # ATM CE + ATM PE <= this -> exit (0 = off)
-        "exit_leg_below": 0.0,   # owner 1-Dec: ANY sold leg's price < this -> exit all, stopped for the day (0 = off)
+        "exit_leg_below": 0.5,   # owner 2-Dec: a sold leg < this -> buy back THAT leg only; never sell below it (0 = off)
         "max_actions": 12,       # safety: adjustments in one tick (a 150-pt jump = 6)
         "max_spread_pct": 3.0,   # never SELL into a bid-ask gap wider than this % of mid
         "band": 0.0,             # unused here (kept: shared CE/PE code reads it)
@@ -131,21 +131,20 @@ class SynToFro(CePeImbalance):
             return
         legs, s = self.legs(ctx), self.shape(ctx)["gap"]        # owner 1-Dec: one move = one gap
         ce, pe = legs["CE"], legs["PE"]
-        if not ce or not pe:
-            self.blocked(ctx, "one side has no short - the to-and-fro needs both CE and PE", key="side empty")
+        if not ce and not pe:
             return
-        lv = self.levels(ctx, legs)
-        kc, kp = min(ce), max(pe)
-        if syn >= lv["call_out"]:                       # nearest CE in the money: push it past the last CE
+        lv = self.levels(ctx, legs)        # owner 2-Dec: a side emptied by the leg exit -> the other side rolls on
+        kc, kp = (min(ce) if ce else None), (max(pe) if pe else None)
+        if ce and syn >= lv["call_out"]:                       # nearest CE in the money: push it past the last CE
             yield self._roll("CE", kc, max(ce) + s, ce[kc]), \
                 f"call out ({kc:g} CE -> {max(ce) + s:g}, synthetic {syn:g} >= {lv['call_out']:g})"
-        if syn <= lv["put_out"]:                        # nearest PE in the money: push it below the last PE
+        if pe and syn <= lv["put_out"]:                        # nearest PE in the money: push it below the last PE
             yield self._roll("PE", kp, min(pe) - s, pe[kp]), \
                 f"put out ({kp:g} PE -> {min(pe) - s:g}, synthetic {syn:g} <= {lv['put_out']:g})"
-        if syn >= lv["put_in"]:                         # puts far out of the money: farthest PE in to ATM
+        if pe and syn >= lv["put_in"]:                         # puts far out of the money: farthest PE in to ATM
             yield self._roll("PE", min(pe), kp + s, pe[min(pe)]), \
                 f"put in ({min(pe):g} PE -> {kp + s:g}, synthetic {syn:g} >= {lv['put_in']:g})"
-        if syn <= lv["call_in"]:                        # calls far out of the money: farthest CE in to ATM
+        if ce and syn <= lv["call_in"]:                        # calls far out of the money: farthest CE in to ATM
             yield self._roll("CE", max(ce), kc - s, ce[max(ce)]), \
                 f"call in ({max(ce):g} CE -> {kc - s:g}, synthetic {syn:g} <= {lv['call_in']:g})"
 
@@ -439,11 +438,11 @@ class SynToFroV2(SynToFro):
         """[(move, (label, ltp), op, (label, ltp), due)] for the held book - for the screen and the rules."""
         legs = legs or self.legs(ctx)
         ce, pe = legs["CE"], legs["PE"]
-        if not ce or not pe:
+        if not ce and not pe:
             return []
         sh = self.shape(ctx)
         s, w = sh["gap"], 2 * sh["otm"] * sh["grid"]            # s = one gap, w = CE->PE distance across the centre
-        K, J = min(ce), max(pe)
+        K, J = (min(ce) if ce else None), (max(pe) if pe else None)   # owner 2-Dec: one side may be empty
         rows = []
 
         def row(move, ak, aK, op, bk, bK):
@@ -453,10 +452,14 @@ class SynToFroV2(SynToFro):
             # straight back several times a second (17-Nov OTM 5 replay: 325 instant reversals, Rs 26k charges).
             due = a is not None and b is not None and (a > b if op == ">" else a < b)
             rows.append((move, (f"{aK:g} {ak}", a), op, (f"{bK:g} {bk}", b), due))
-        row("call out", "CE", K + s, ">", "PE", K - w)
-        row("put out", "PE", J - s, ">", "CE", J + w)
-        row("call in", "CE", K - s, "<", "PE", K - s - w)
-        row("put in", "PE", J + s, "<", "CE", J + s + w)
+        if ce:
+            row("call out", "CE", K + s, ">", "PE", K - w)
+        if pe:
+            row("put out", "PE", J - s, ">", "CE", J + w)
+        if ce:
+            row("call in", "CE", K - s, "<", "PE", K - s - w)
+        if pe:
+            row("put in", "PE", J + s, "<", "CE", J + s + w)
         return rows
 
     def levels(self, ctx, legs=None):
@@ -465,14 +468,15 @@ class SynToFroV2(SynToFro):
     def candidates(self, ctx, atm):
         legs, s = self.legs(ctx), self.shape(ctx)["gap"]
         ce, pe = legs["CE"], legs["PE"]
-        if not ce or not pe:
-            self.blocked(ctx, "one side has no short - the to-and-fro needs both CE and PE", key="side empty")
+        if not ce and not pe:
             return
+        no = (None, (None, None), None, (None, None), False)      # owner 2-Dec: a side emptied -> its rows absent
         trig = {t[0]: t for t in self.triggers(ctx, legs)}
         missing = [f"{t[1][0]} / {t[3][0]}" for t in trig.values() if t[1][1] is None or t[3][1] is None]
         if missing:
             self.blocked(ctx, "V2 waiting for LTP of " + ", ".join(missing), key="v2 ltp")
-        kc, kp = min(ce), max(pe)
+        kc, kp = (min(ce) if ce else None), (max(pe) if pe else None)
+        trig = {m: trig.get(m, no) for m in ("call out", "put out", "call in", "put in")}
         desc = lambda t: f"{t[1][0]} {t[1][1]:g} {t[2]} {t[3][0]} {t[3][1]:g}"
         outs = []
         if trig["call out"][4]:

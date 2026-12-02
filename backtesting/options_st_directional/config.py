@@ -63,6 +63,13 @@ class Config:
     # the reference (its low). Already red at the flip -> flip candle, as before.
     ref_wait_opt_st: bool = False
 
+    # OPTIONAL test (owner 2-Dec, off in the baseline, NOT in paper/live): step trail on top
+    # of stop-to-cost. Every further N points the option falls, the stop moves down N
+    # (low entry-2N -> stop entry-N, entry-3N -> entry-2N ...). 1-min bars, next minute.
+    step_trail_points: float | None = None
+    # cap on trail moves (None = unlimited). 1 -> at entry-2N lock stop at entry-N, then ride.
+    step_trail_max_steps: int | None = None
+
     # OPTIONAL test (off in the baseline, NOT in paper/live): no new entry when the
     # fill time would be after this HH:MM (a later signal is dropped).
     last_entry_time: str | None = None

@@ -179,6 +179,7 @@ body.sim.past #liveBtn { display: inline-block; }
     <label class="f" title="Exit when MTM falls this far below the best (0 = off)"><span class="lbl">Trail gap ₹</span><input type="number" id="bLkG" min="0" step="500" value="0"></label>
     <label class="f" title="Exit when MTM falls below this % of the best (needs Trail starts at; 0 = off)"><span class="lbl">Keep % of best</span><input type="number" id="bKeep" min="0" max="99" step="5" value="0"></label>
     <label class="f" title="Once MTM has come above this, exit if it drops below it (0 = off)"><span class="lbl">Profit floor ₹</span><input type="number" id="bFloor" min="0" step="500" value="0"></label>
+    <label class="f" title="A sold leg whose price falls below this is bought back on its own - the rest of the book keeps running. A leg below it is never sold (0 = off)"><span class="lbl">Leg exit below ₹</span><input type="number" id="bLegX" min="0" step="0.05" value="0.5"></label>
     <label class="f"><span class="lbl">Start at (sim)</span><input type="time" id="bStart" step="1" value="09:15:00"></label>
     <button id="simBtn" title="Recorded ticks flow like a live market; change settings while it runs">▶ Simulate live</button>
     <button id="runBtn" title="Run the whole day at once (settings fixed, or the timed changes below)">▶ Run backtest</button>
@@ -200,6 +201,7 @@ body.sim.past #liveBtn { display: inline-block; }
     <label class="f"><span class="lbl">Trail gap ₹</span><input type="number" id="sLkG" min="0" step="500"></label>
     <label class="f"><span class="lbl">Keep % of best</span><input type="number" id="sKeep" min="0" max="99" step="5"></label>
     <label class="f"><span class="lbl">Profit floor ₹</span><input type="number" id="sFloor" min="0" step="500"></label>
+    <label class="f"><span class="lbl">Leg exit below ₹</span><input type="number" id="sLegX" min="0" step="0.05"></label>
     <label class="f"><span class="lbl">Exit time</span><input type="time" id="sExitT" step="1"></label>
     <button id="sApply" title="Apply the changed settings now, at this moment of the recording">Apply changes</button>
     <button id="sEnter" title="Flat: enter now at the current recording time">Enter now</button>
@@ -338,7 +340,8 @@ function render(t, seek) {
   const f = F[i];
   if (scrubPreview == null) { $('clock').textContent = hms(t); $('clock').classList.remove('preview'); }
   const tEnd = SIM && SIMST ? SIMST.t_close : T1;
-  if (!scrubHeld) $('scrub').value = Math.round((t - T0) / Math.max(1, tEnd - T0) * 1000);
+  const jt = SIM && SIMST && SIMST.jumping && !SIMST.rewinding && SIMPAST == null ? SIMST.jump_to : null;
+  if (!scrubHeld) $('scrub').value = Math.round(((jt ?? t) - T0) / Math.max(1, tEnd - T0) * 1000);
   paintBar(t);
   $('cSyn').textContent = num(f.syn); $('cSynSub').textContent = `ATM ${num(f.atm, 0)} · spot ${num(f.spot)}`;
   $('cMtm').className = 'big ' + cls(f.mtm); $('cMtm').textContent = rs(f.mtm);
@@ -481,8 +484,10 @@ let scrubHeld = false, scrubPreview = null;
 function paintBar(t) {                                // filled = viewed, light = played so far (sim), grey = not yet
   const end = SIM && SIMST ? SIMST.t_close : T1, span = Math.max(1, end - T0);
   const view = scrubPreview ?? t;
-  $('scrub').style.setProperty('--view', Math.max(0, Math.min(100, (view - T0) / span * 100)) + '%');
-  $('scrub').style.setProperty('--played', Math.max(0, Math.min(100, ((SIM ? T1 : T1) - T0) / span * 100)) + '%');
+  const jt = SIM && SIMST && SIMST.jumping && !SIMST.rewinding ? SIMST.jump_to : null;   // fast-forward target
+  const pct = x => Math.max(0, Math.min(100, (x - T0) / span * 100)) + '%';
+  $('scrub').style.setProperty('--view', pct(view));
+  $('scrub').style.setProperty('--played', pct(Math.max(T1, scrubPreview ?? 0, jt ?? 0)));
 }
 $('scrub').addEventListener('pointerdown', () => { scrubHeld = true; });
 window.addEventListener('pointerup', () => { if (scrubHeld) { scrubHeld = false; $('scrub').blur(); } });
@@ -508,6 +513,16 @@ $('scrub').onchange = () => {
   if (t > T1 + 1) { simLive(); simCmd({cmd: 'seek', t}); }
   else if (t < T1 - 1) { simCmd({cmd: 'seek', t}); $('simPill').textContent = `SIMULATOR · rewinding to ${hms(t)}…`; }
 };
+function dayText(d) {                               // 2026-11-19 -> Thu 19-Nov-2026
+  if (!d) return '';
+  const x = new Date(d + 'T12:00:00');
+  return x.toLocaleDateString('en-GB', {weekday: 'short'}) + ' ' + x.toLocaleDateString('en-GB', {day: '2-digit', month: 'short', year: 'numeric'}).replace(/ /g, '-');
+}
+function expiryText(d, e) {                          // owner 2-Dec: which contracts are being traded
+  if (!e) return '';
+  const n = Math.round((new Date(e + 'T12:00:00') - new Date(d + 'T12:00:00')) / 864e5);
+  return ` · contracts: expiry ${dayText(e).slice(0, -5)} (${n === 0 ? 'expiry day, 0 DTE' : n + ' DTE'})`;
+}
 function simView(t) { SIMPAST = Math.max(T0, Math.min(T1, t)); document.body.classList.add('past'); render(SIMPAST, true); }
 function simLive() { SIMPAST = null; document.body.classList.remove('past'); if (F.length) { render(T1, true); fit(); } }
 $('liveBtn').onclick = simLive;
@@ -555,7 +570,7 @@ async function loadFileRest(clock) {
   const s = D.summary || {};
   const pr = s.params || {}, shp = pr.strikes ? ` · ${pr.strikes} strikes, gap ${pr.strike_gap || 'step'}, start OTM ${pr.start_otm || 0}` : '';
   const chg = (s.changes || []).length ? ` · ${(s.changes || []).length} change(s) in trade` : '';
-  $('ttl').textContent = `${s.und || 'NIFTY'} ${VER === 'v2' ? 'Premium' : 'Synthetic'} · replay ${s.date || ''}`;
+  $('ttl').textContent = `${s.und || 'NIFTY'} ${VER === 'v2' ? 'Premium' : 'Synthetic'} · replay ${dayText(s.date)}${expiryText(s.date, s.expiry || D.expiry)}`;
   $('ttlSub').textContent = `entry ${s.entry_time || ''} · expiry ${D.expiry || ''} · ${s.lots || 1} lot (${s.lot || ''} qty)${shp}${chg} · end ${rs(s.gross)} before charges, ${rs(s.net)} after · ${s.adjustments ?? ''} adjustments`;
   $('hMtm').textContent = `₹, ${s.lots || 1} lot${(s.lots || 1) > 1 ? 's' : ''} per strike`;
   lastLv = ''; lastLegs = ''; for (const k in prevPx) delete prevPx[k];
@@ -582,9 +597,14 @@ function fillDays() {
     `<optgroup label="Saved replays">${saved.map(d => `<option ${d === DAY ? 'selected' : ''}>${esc(d)}</option>`).join('')}</optgroup>`;
 }
 let REC = [];
+function gridChoices(und) {                       // owner 2-Dec: NIFTY 50s/100s, SENSEX 100s/200s
+  const b = und === 'SENSEX' ? 100 : 50;
+  return `<option value="${b}">${b}s + ${2 * b}s</option><option value="${2 * b}">Only ${2 * b}s</option>`;
+}
 function gapOptions() {
-  const und = $('bUnd').value, st = und === 'NIFTY' ? +($('bGrid').value || 50) : 100;
-  document.querySelectorAll('.gridB').forEach(x => x.style.display = und === 'NIFTY' ? '' : 'none');
+  const und = $('bUnd').value, base = und === 'SENSEX' ? 100 : 50;
+  if ($('bGrid').dataset.und !== und) { $('bGrid').innerHTML = gridChoices(und); $('bGrid').dataset.und = und; }
+  const st = +($('bGrid').value || base);
   const keep = +$('bGap').value;
   $('bGap').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option value="${i * st}">${i * st}</option>`).join('');
   if (keep && [...$('bGap').options].some(o => +o.value === keep)) $('bGap').value = keep;
@@ -604,9 +624,9 @@ function addChange(c = {}) {
 async function runBacktest() {
   const rules = $('bRules').value, num0 = id => +$(id).value || 0;
   const params = {mtm_stop: num0('bStop'), profit_target: num0('bTgt'), lock_start: num0('bLkS'), lock_gap: num0('bLkG'),
-                  keep_pct: num0('bKeep'), profit_floor: num0('bFloor')};
+                  keep_pct: num0('bKeep'), profit_floor: num0('bFloor'), exit_leg_below: num0('bLegX')};
   Object.assign(params, {strike_gap: +$('bGap').value, strikes: +$('bStrikes').value, start_otm: +$('bOtm').value});
-  if ($('bUnd').value === 'NIFTY') params.step = +$('bGrid').value;
+  params.step = +$('bGrid').value;
   const changes = [...$('chg').querySelectorAll('.item')].map(el => {
     const [t, v] = el.querySelectorAll('input'), k = el.querySelector('select').value;
     return {at: t.value, set: {[k]: +v.value}};
@@ -638,9 +658,9 @@ async function simCmd(c) {
   setTimeout(simPoll, 120);
 }
 function simFill(st) {
-  const p = st.params || {}, und = st.und, step = und === 'NIFTY' ? (+p.step >= 100 ? 100 : 50) : 100;
-  $('sGrid').value = String(step); document.querySelectorAll('.gridS').forEach(x => x.style.display = und === 'NIFTY' ? '' : 'none');
-  $('sLkS').value = p.lock_start || 0; $('sLkG').value = p.lock_gap || 0; $('sKeep').value = p.keep_pct || 0; $('sFloor').value = p.profit_floor || 0;
+  const p = st.params || {}, und = st.und, base = und === 'SENSEX' ? 100 : 50, step = +p.step >= 2 * base ? 2 * base : base;
+  $('sGrid').innerHTML = gridChoices(und); $('sGrid').value = String(step);
+  $('sLkS').value = p.lock_start || 0; $('sLkG').value = p.lock_gap || 0; $('sKeep').value = p.keep_pct || 0; $('sFloor').value = p.profit_floor || 0; $('sLegX').value = p.exit_leg_below ?? 0.5;
   $('sGap').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option value="${i * step}">${i * step}</option>`).join('');
   $('sOtm').innerHTML = Array.from({length: 11}, (_, i) => `<option value="${i}">${i === 0 ? 'ATM (0)' : 'OTM ' + i}</option>`).join('');
   $('sLots').value = p.lots || 1; $('sGap').value = p.strike_gap || step; $('sStrikes').value = p.strikes || 3;
@@ -656,9 +676,9 @@ function simGridChanged() {                         // owner 1-Dec: gap choices 
 async function startSim() {
   const rules = $('bRules').value, num0 = id => +$(id).value || 0;
   const params = {mtm_stop: num0('bStop'), profit_target: num0('bTgt'), lock_start: num0('bLkS'), lock_gap: num0('bLkG'),
-                  keep_pct: num0('bKeep'), profit_floor: num0('bFloor')};
+                  keep_pct: num0('bKeep'), profit_floor: num0('bFloor'), exit_leg_below: num0('bLegX')};
   Object.assign(params, {strike_gap: +$('bGap').value, strikes: +$('bStrikes').value, start_otm: +$('bOtm').value});
-  if ($('bUnd').value === 'NIFTY') params.step = +$('bGrid').value;
+  params.step = +$('bGrid').value;
   let start = $('bStart').value || '09:15:00', entry = $('bEntry').value || start;
   if (entry < start) entry = start;
   const body = {und: $('bUnd').value, date: $('bDay').value, rules, lots: +$('bLots').value || 1, start, entry,
@@ -705,14 +725,14 @@ async function simPoll() {
     if (!F.length) return;
     T0 = F[0].t; T1 = F[F.length - 1].t;
     if (SIMPAST == null) { T = T1; render(T, false); if (follow) fit(); }
-    $('ttl').textContent = `${st.und} ${st.rules === 'syn2' ? 'Premium' : 'Synthetic'} · SIMULATOR ${st.date}`;
+    $('ttl').textContent = `${st.und} ${st.rules === 'syn2' ? 'Premium' : 'Synthetic'} · SIMULATOR ${dayText(st.date)}${expiryText(st.date, st.expiry)}`;
     const p = st.params || {};
     $('ttlSub').textContent = `${p.lots} lot × ${st.lot} qty · ${true ? `${p.strikes} strikes, gap ${p.strike_gap || 'step'}, start OTM ${p.start_otm || 0} · ` : ''}` +
       `net ${rs(st.net)} after charges (${rs(st.gross)} before) · ${st.adjustments} adjustments · ${st.orders} orders`;
     $('hMtm').textContent = `₹, ${p.lots} lot${p.lots > 1 ? 's' : ''} per strike`;
     $('play').textContent = st.playing ? '❚❚ Pause' : '▶ Play';
     $('simPill').className = 'livepill' + (st.playing && !st.done ? '' : ' paused');
-    if (!scrubHeld) $('simPill').textContent = st.done ? 'SIMULATOR · day over' : st.jumping ? 'SIMULATOR · fast-forwarding…'
+    if (!scrubHeld) $('simPill').textContent = st.done ? 'SIMULATOR · day over' : st.jumping && !st.rewinding ? `SIMULATOR · fast-forwarding to ${hms(st.jump_to)} - trading every tick on the way (now ${st.clock})`
       : st.rewinding ? 'SIMULATOR · rewinding…' : st.playing ? `SIMULATOR · ${st.speed}×` : 'SIMULATOR · paused - press Play to go on';
     if (SIMPAST != null && !scrubHeld) $('simPill').textContent += ` · viewing ${hms(SIMPAST)} (live ${st.clock})`;
     const ph = st.started ? (st.phase || '') : `waiting for entry ${st.entry_at}`;
@@ -725,8 +745,8 @@ async function simPoll() {
 function simApply() {
   const set = {lots: +$('sLots').value || 1, mtm_stop: +$('sStop').value || 0, profit_target: +$('sTgt').value || 0, exit_time: $('sExitT').value};
   if (SIMST) Object.assign(set, {strike_gap: +$('sGap').value, strikes: +$('sStrikes').value, start_otm: +$('sOtm').value});
-  Object.assign(set, {lock_start: +$('sLkS').value || 0, lock_gap: +$('sLkG').value || 0, keep_pct: +$('sKeep').value || 0, profit_floor: +$('sFloor').value || 0});
-  if (SIMST && SIMST.und === 'NIFTY') set.step = +$('sGrid').value;
+  Object.assign(set, {lock_start: +$('sLkS').value || 0, lock_gap: +$('sLkG').value || 0, keep_pct: +$('sKeep').value || 0, profit_floor: +$('sFloor').value || 0, exit_leg_below: +$('sLegX').value || 0});
+  if (SIMST) set.step = +$('sGrid').value;
   if (set.keep_pct > 0 && !(set.lock_start > 0)) { $('simState').innerHTML = '<span class="warn">Keep % needs "Trail starts at" above 0</span>'; return; }
   const p = (SIMST && SIMST.params) || {}, diff = {};
   for (const [k, v] of Object.entries(set)) {

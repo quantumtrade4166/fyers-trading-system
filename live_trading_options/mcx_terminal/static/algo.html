@@ -193,7 +193,7 @@ table.chain td.sp { color: var(--dim); font-size: 11.5px; }
         <div class="set">
           <label title="Change in trade: the open book is resized at once (CE / PE pairs)"><span class="lbl">Lots per strike (live editable)</span><input type="number" id="pLots" min="1" step="1"></label>
           <label id="bufBox"><span class="lbl">Buffer (pts)</span><input type="number" id="pBuf" min="0" step="1"></label>
-          <label class="shapeBox gridBox" title="Strike grid. Only 100s = every sold strike is a round 100 (26,000 / 26,100 ...), never a 50. Change in trade: the open book is moved onto the new grid at once"><span class="lbl">Strike grid</span><select id="pGrid"><option value="50">50s + 100s</option><option value="100">Only 100s</option></select></label>
+          <label class="shapeBox gridBox" title="Strike grid. NIFTY Only 100s = every sold strike a round 100 (26,000 / 26,100 ...); SENSEX Only 200s = round 200s (85,000 / 85,200 ...). Change in trade: the open book is moved onto the new grid at once"><span class="lbl">Strike grid</span><select id="pGrid"><option value="50">50s + 100s</option><option value="100">Only 100s</option></select></label>
           <label class="shapeBox" title="Points between sold strikes on a side. Change in trade: the open book is re-spaced at once"><span class="lbl">Strike gap (pts)</span><select id="pGap"></select></label>
           <label class="shapeBox" title="Sold strikes per side, each with the lots above. Fewer in trade: the farthest OTM legs are bought back; more: new legs sold further out"><span class="lbl">Strikes / side</span><select id="pStrikes"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
           <label class="shapeBox" title="First sold strike = this many strikes OTM from the ATM. Change in trade: the whole book moves, centre kept"><span class="lbl">Start OTM</span><select id="pOtm"></select></label>
@@ -205,6 +205,7 @@ table.chain td.sp { color: var(--dim); font-size: 11.5px; }
           <label title="Trailing profit lock: once the day's best MTM reaches this, exit if MTM falls back by the trail gap"><span class="lbl">Trail starts at ₹</span><input type="number" id="pLkS" min="0" step="500"></label>
           <label title="How far MTM may fall below the day's best before exiting (0 = trail off)"><span class="lbl">Trail gap ₹</span><input type="number" id="pLkG" min="0" step="500"></label>
           <label title="Once the day's best MTM reaches 'Trail starts at', exit if MTM falls below this % of the best (0 = off). Grows by itself when lots are added"><span class="lbl">Keep % of best</span><input type="number" id="pKeep" min="0" max="100" step="5"><span class="mut" id="pKeepInfo" style="font-size:11px"></span></label>
+          <label title="A sold leg whose price falls below this is bought back on its own - the rest of the book keeps running. A leg below it is never sold (0 = off)"><span class="lbl">Leg exit below ₹ (0 off)</span><input type="number" id="pLegX" min="0" step="0.05"></label>
           <label title="Once MTM has come above this, exit if it drops below it (0 = off)"><span class="lbl">Profit floor ₹ (0 off)</span><input type="number" id="pFloor" min="0" step="500"><span class="mut" id="pLkInfo" style="font-size:11px"></span></label>
           <div class="msg"><button id="bSave">Save settings</button><span class="mut" id="pMsg"></span></div>
         </div>
@@ -362,7 +363,8 @@ function render(s) {
   const im = ROW.imbalance || {};
   const ip = im.pct == null ? null : Math.round(im.pct * 10) / 10 || 0;
   $('cImb').textContent = ip == null ? '–' : (ip > 0 ? '+' : ip < 0 ? '−' : '') + num(Math.abs(ip), 1) + '%';
-  $('cImbSub').innerHTML = `<span class="ce">CE ${rs(im.ce_value)}</span> · <span class="pe">PE ${rs(im.pe_value)}</span>`;
+  $('cImbSub').innerHTML = `<span class="ce">CE ${rs(im.ce_value)}</span> · <span class="pe">PE ${rs(im.pe_value)}</span>` +
+    ` · <b>Total ${rs((+im.ce_value || 0) + (+im.pe_value || 0))}</b>`;     // owner 2-Dec: CE + PE together
   renderMargin(ROW);
   $('cPhase').textContent = (ROW.running ? '● ' : '') + (PHASE[ROW.phase] || (ROW.running ? 'Running' : 'Idle'));
   $('cPhase').className = 'big ' + (ROW.phase === 'halted' ? 'down' : ROW.running ? 'up' : 'mut');
@@ -507,6 +509,10 @@ function gapOptions(step) {                            // strike gap choices: 1.
   $('pGap').innerHTML = [1, 2, 3, 4, 5, 6].map(i => `<option value="${i * step}">${i * step}</option>`).join('');
   $('pOtm').innerHTML = Array.from({length: 11}, (_, i) => `<option value="${i}">${i === 0 ? 'ATM (0)' : 'OTM ' + i}</option>`).join('');
 }
+function gridChoices(und) {                       // owner 2-Dec: NIFTY 50s/100s, SENSEX 100s/200s
+  const b = und === 'SENSEX' ? 100 : 50;
+  return `<option value="${b}">${b}s + ${2 * b}s</option><option value="${2 * b}">Only ${2 * b}s</option>`;
+}
 $('pGrid').addEventListener('change', () => {           // owner 1-Dec: gap choices follow the strike grid
   const g = +$('pGrid').value, keep = +$('pGap').value;
   gapOptions(g);
@@ -517,14 +523,17 @@ function fillParams(r) {
   const step = (r.syn && r.syn.step) || (UND === 'SENSEX' ? 100 : 50);
   gapOptions(step);
   document.querySelectorAll('.shapeBox').forEach(x => x.style.display = '');   // 1-Dec: Synthetic + Premium
-  document.querySelectorAll('.gridBox').forEach(x => x.style.display = UND === 'NIFTY' ? '' : 'none');
-  $('pGrid').value = step >= 100 ? '100' : '50';
+  const base = UND === 'SENSEX' ? 100 : 50;
+  $('pGrid').innerHTML = gridChoices(UND);
+  document.querySelectorAll('.gridBox').forEach(x => x.style.display = '');
+  $('pGrid').value = String(step >= 2 * base ? 2 * base : base);
   { $('pGap').value = p.strike_gap || step; $('pStrikes').value = p.strikes || 3; $('pOtm').value = p.start_otm || 0; }
   $('pLots').value = p.lots; $('pBuf').value = p.buffer; $('pExit').value = hhmmss(p.exit_time);
   $('pStop').value = p.mtm_stop; $('pTgt').value = p.profit_target; $('pLkS').value = p.lock_start; $('pLkG').value = p.lock_gap; $('pKeep').value = p.keep_pct || 0; $('pFloor').value = p.profit_floor || 0;
+  $('pLegX').value = p.exit_leg_below ?? 0.5;
   $('aOn').value = r.auto_start ? '1' : '0'; $('aTime').value = hhmmss(r.auto_time);
 }
-['pLots', 'pBuf', 'pExit', 'pStop', 'pTgt', 'pLkS', 'pLkG', 'pKeep', 'pFloor', 'aOn', 'aTime', 'pGap', 'pStrikes', 'pOtm', 'pGrid'].forEach(id => {
+['pLots', 'pBuf', 'pExit', 'pStop', 'pTgt', 'pLkS', 'pLkG', 'pKeep', 'pFloor', 'pLegX', 'aOn', 'aTime', 'pGap', 'pStrikes', 'pOtm', 'pGrid'].forEach(id => {
   const f = () => { dirty = true; $('pMsg').textContent = 'unsaved'; };
   $(id).addEventListener('input', f); $(id).addEventListener('change', f); });
 ['pKeep', 'pLkS', 'pLkG', 'pFloor'].forEach(id => $(id).addEventListener('input', () => { if (ROW) renderMargin(ROW); }));
@@ -597,14 +606,14 @@ $('bSave').onclick = async () => {
   $('aTime').value = hhmmss($('aTime').value); $('pExit').value = hhmmss($('pExit').value);
   const p = {lots: +$('pLots').value, buffer: +$('pBuf').value, exit_time: $('pExit').value.trim(),
              mtm_stop: +$('pStop').value, profit_target: +$('pTgt').value, lock_start: +$('pLkS').value, lock_gap: +$('pLkG').value,
-             keep_pct: +$('pKeep').value || 0, profit_floor: +$('pFloor').value || 0};
+             keep_pct: +$('pKeep').value || 0, profit_floor: +$('pFloor').value || 0, exit_leg_below: +$('pLegX').value || 0};
   Object.assign(p, {strike_gap: +$('pGap').value, strikes: +$('pStrikes').value, start_otm: +$('pOtm').value});
-  if (UND === 'NIFTY') p.step = +$('pGrid').value;
+  p.step = +$('pGrid').value;
   const sh = (ROW && ROW.syn && ROW.syn.shape) || null, inTrade = ROW && ROW.book_lots;
-  const shapeChanged = inTrade && sh && (p.strike_gap !== sh.gap || p.strikes !== sh.strikes || p.start_otm !== sh.otm || (p.step && p.step !== (sh.grid || 50)));
+  const shapeChanged = inTrade && sh && (p.strike_gap !== sh.gap || p.strikes !== sh.strikes || p.start_otm !== sh.otm || (p.step && p.step !== (sh.grid || (UND === 'SENSEX' ? 100 : 50))));
   const lotsChanged = inTrade && p.lots !== ROW.book_lots;
-  if ((shapeChanged || lotsChanged) && !confirm(`The open book: ${sh ? `${sh.grid >= 100 ? 'only 100s, ' : ''}${sh.strikes} strikes, gap ${sh.gap}, start OTM ${sh.otm}, ` : ''}${ROW.book_lots} lot(s) per strike.\n` +
-      `Change to: ${true ? `${p.step >= 100 ? 'only 100s, ' : ''}${p.strikes} strikes, gap ${p.strike_gap}, start OTM ${p.start_otm}, ` : ''}${p.lots} lot(s)?\n` +
+  if ((shapeChanged || lotsChanged) && !confirm(`The open book: ${sh ? `${sh.grid >= (UND === 'SENSEX' ? 200 : 100) ? `only ${sh.grid}s, ` : ''}${sh.strikes} strikes, gap ${sh.gap}, start OTM ${sh.otm}, ` : ''}${ROW.book_lots} lot(s) per strike.\n` +
+      `Change to: ${true ? `${p.step >= (UND === 'SENSEX' ? 200 : 100) ? `only ${p.step}s, ` : ''}${p.strikes} strikes, gap ${p.strike_gap}, start OTM ${p.start_otm}, ` : ''}${p.lots} lot(s)?\n` +
       `Orders go out NOW${MODE === 'live' ? ' (REAL orders; skipped if Kotak margin is short)' : ''}.`)) return;
   const j = await api(`/params/${BOOK()}`, p);
   const a = await api(`/auto/${BOOK()}`, {auto_start: $('aOn').value === '1', auto_time: $('aTime').value});

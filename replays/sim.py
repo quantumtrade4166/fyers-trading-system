@@ -40,7 +40,8 @@ EVENTS = ("adjust", "params", "reshape_skipped", "exit_time", "stop_loss", "prof
 CONTROL = {"lots": int, "strike_gap": float, "strikes": int, "start_otm": int, "mtm_stop": float,
            "profit_target": float, "exit_time": str, "buffer": float,
            # owner 1-Dec: profit locks + strike grid (NIFTY 100 = round 100s only), same as the live ALGO tab
-           "lock_start": float, "lock_gap": float, "keep_pct": float, "profit_floor": float, "step": int}
+           "lock_start": float, "lock_gap": float, "keep_pct": float, "profit_floor": float, "step": int,
+           "exit_leg_below": float}                                    # owner 2-Dec
 
 
 # rewind = restore a saved copy of the whole book + market; the runner holds locks, which copy as new locks
@@ -149,7 +150,7 @@ class Sim:
         with self.lock:
             self.frames = [f for f in self.frames if f["t"] <= ct]
         self.last_frame = self.frames[-1]["t"] if self.frames else 0.0
-        self.playing = False                                  # rewound: paused, press Play to go on
+        # owner 2-Dec: a rewind keeps playing if it was playing (it used to pause - "drag doesn't work")
         self.jump_to = t if t > ct else None
         self.rewinding = self.jump_to is not None
         self.epoch += 1
@@ -301,13 +302,13 @@ class Sim:
         return {
             "sid": self.sid, "und": self.und, "date": self.date, "rules": self.rules, "lot": self.lot, "expiry": r.ctx.expiry,
             "t": self.t, "clock": hms(self.t), "t_start": self.t_start, "t_close": self.t_close,
-            "jumping": self.jump_to is not None, "rewinding": self.rewinding, "epoch": self.epoch, "speed": self.speed, "playing": self.playing,
+            "jumping": self.jump_to is not None, "jump_to": self.jump_to, "rewinding": self.rewinding, "epoch": self.epoch, "speed": self.speed, "playing": self.playing,
             "done": self.done, "error": self.error, "phase": r.state.get("phase") or ("waiting for entry time" if not self.started else ""),
             "blocked": r.state.get("blocked"), "entry_at": hms(self.t_entry), "started": self.started,
             "lock_floor": r.state.get("lock_floor"), "mtm_peak": r.state.get("mtm_peak"),
             "pending": bool(r.state.get("resize_to")),
             "params": {k: p.get(k) for k in ("lots", "strike_gap", "strikes", "start_otm", "mtm_stop", "profit_target", "exit_time",
-                                                "lock_start", "lock_gap", "keep_pct", "profit_floor", "step") if k in p},
+                                                "lock_start", "lock_gap", "keep_pct", "profit_floor", "step", "exit_leg_below") if k in p},
             "shape": r.state.get("shape"), "held": {k: len(v) for k, v in legs.items()},
             "mtm": round(mt["total"], 2), "gross": round(mt["total"], 2), "charges": ch,
             "net": round(mt["total"] - (ch or 0), 2), "orders": len(r.book.trades),

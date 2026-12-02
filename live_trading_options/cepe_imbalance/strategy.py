@@ -89,7 +89,7 @@ class CePeImbalance(Strategy):
         "max_spread_pct": 3.0,   # never SELL a strike whose bid-ask gap is wider than this % of its mid
         "exit_above": 0.0,       # owner 17-Nov: ATM CE + ATM PE >= this -> exit all, stopped for the day (0 = off)
         "exit_below": 0.0,       # owner 17-Nov: ATM CE + ATM PE <= this -> exit all, stopped for the day (0 = off)
-        "exit_leg_below": 0.0,   # owner 1-Dec: ANY sold leg's price < this -> exit all, stopped for the day (0 = off)
+        "exit_leg_below": 0.0,   # owner 2-Dec: a sold leg's price < this -> buy back THAT leg; never sell below it (0 = off)
         "itm_push": 1,           # owner 18-Nov (NIFTY/SENSEX flex): a sold strike ITM vs the buffered ATM -> push back now
         "profit_target": 0.0,    # owner 18-Nov: MTM >= this (rupees) -> exit all, stopped for the day (0 = off)
         "lock_start": 0.0,       # owner 18-Nov: trailing profit lock - once the day's best MTM reaches this ...
@@ -312,6 +312,21 @@ class CePeImbalance(Strategy):
 
     # ── execution ───────────────────────────────────────────────────────────
     def execute(self, ctx, ops, reason) -> bool:
+        lb = float(ctx.params.get("exit_leg_below") or 0)
+        if lb > 0:                                   # owner 2-Dec: never SELL a leg already below the leg-exit price
+            keep, cheap = [], []
+            for o in ops:
+                px = self.price(ctx, ctx.contract(o[1], o[0])) if o[2] == "SELL" else 0
+                if 0 < px < lb:
+                    cheap.append(f"{o[1]:g} {o[0]} {px:g}")
+                else:
+                    keep.append(o)
+            if cheap:
+                if not keep:
+                    self.blocked(ctx, f"{reason}: not sold - below leg exit {lb:g} ({', '.join(cheap)})", key="leg floor")
+                    self._fail = "cheap"
+                    return False
+                ops, reason = keep, f"{reason} [not sold, below {lb:g}: {', '.join(cheap)}]"
         cs = []
         for kind, k, side, lots in ops:
             c = ctx.contract(k, kind)
@@ -415,17 +430,19 @@ class CePeImbalance(Strategy):
         cp = self.atm_straddle(ctx, atm)
         ctx.state["atm_cp"] = cp
         lb = float(ctx.params.get("exit_leg_below") or 0)
-        if lb > 0:                                        # owner 1-Dec: a sold leg is nearly worthless -> book flat
+        if lb > 0:                     # owner 2-Dec: a sold leg nearly worthless -> buy back THAT leg, the rest run on
             legs = self.legs(ctx)
             for kind in ("CE", "PE"):
                 for k in sorted(legs[kind]):
-                    px = self.price(ctx, ctx.contract(k, kind))
+                    px = self.price(ctx, ctx.contract(k, kind))     # 0 = no price yet (e.g. just restarted): never fires
                     if 0 < px < lb:
-                        why = f"{k:g} {kind} at {px:g} < leg exit {lb:g}"
-                        out = ctx.book.exit_all("leg exit: " + why)
-                        ctx.state["phase"] = "stopped"
-                        ctx.state["blocked"] = f"EXITED: {why} - stopped for the day (Start to trade again)"
-                        ctx.log("level_exit", why=why, mtm=ctx.book.mtm()["total"], exits=len(out))
+                        why = f"{k:g} {kind} at {px:g} < {lb:g}"
+                        if not self.execute(ctx, [(kind, k, "BUY", legs[kind][k])], "leg exit: " + why):
+                            return False
+                        left = self.legs(ctx)
+                        if not left["CE"] and not left["PE"]:
+                            ctx.state["phase"] = "done"
+                            ctx.state["blocked"] = f"every leg bought back below {lb:g} - done for the day"
                         ctx.save()
                         return True
         hi, lo = float(ctx.params.get("exit_above") or 0), float(ctx.params.get("exit_below") or 0)

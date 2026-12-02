@@ -285,21 +285,49 @@ def test_v2_no_roll_on_an_exact_tie(universe):
     assert g.legs() == book and len(g.actions()) == n, g.actions()[n:]
 
 
-def test_exit_when_any_sold_leg_falls_below(universe):
-    """Owner 1-Dec: "if any leg comes below 0.7 make book flat" - off by default, then one leg under it exits all."""
+def test_leg_exit_buys_back_only_that_leg(universe):
+    """Owner 2-Dec: "keep the lower price to 0.5 and we will exit that leg only" - default 0.5; a sold leg
+    under it is bought back alone, the rest keep running; a leg under it is never sold (a roll into one = buy only)."""
+    g = v2(Rig(universe, 25000))
+    assert g.r.params["exit_leg_below"] == 0.5
+    g.start()
+    assert g.legs()["CE"] == [25000, 25050, 25100]
+    g.move(25000, override={(25100, "CE"): 0.55})
+    assert g.legs()["CE"] == [25000, 25050, 25100]                  # 0.55 is not below 0.5
+    cheap = {(25100, "CE"): 0.45}
+    g.move(25000, override=cheap)
+    assert g.legs() == {"CE": [25000, 25050], "PE": [24900, 24950, 25000]}, g.actions()
+    assert g.r.state["phase"] == "in"
+    assert g.actions()[-1].startswith("leg exit: 25100 CE at 0.45")
+    g.move(25026, override=cheap)                                    # call out: 25000 CE -> 25100 CE (0.45: not sold)
+    assert g.legs()["CE"] == [25050], g.actions()
+    assert "not sold, below 0.5" in g.actions()[-1]
+    g.move(25026, override={(25100, "CE"): 0.45, (25050, "CE"): 0.4, (25150, "CE"): 0.3})
+    assert g.legs()["CE"] == [] and g.legs()["PE"], g.legs()        # calls gone, puts keep running
+    assert g.r.state["phase"] == "in"
+
+
+def test_leg_exit_one_side_empty_other_side_still_rolls(universe):
     g = v2(Rig(universe, 25000))
     g.start()
-    far = max(g.legs()["CE"])
-    cheap = {(far, "CE"): 0.6}
-    g.move(25000, override=cheap)
-    assert g.r.state["phase"] == "in"                               # 0 = off
-    g.eng.set_params(N, {"exit_leg_below": 0.7})
-    g.move(25000, override={(far, "CE"): 0.75})
-    assert g.r.state["phase"] == "in"                               # 0.75 is not below 0.7
-    g.move(25000, override=cheap)
-    assert g.r.state["phase"] == "stopped", g.r.state.get("blocked")
-    assert g.legs() == {"CE": [], "PE": []}
-    assert "leg exit" in g.r.state["blocked"] or "< leg exit" in g.r.state["blocked"]
+    allce = {(k, "CE"): 0.3 for k in range(24000, 26000, 50)}
+    g.move(25000, override=allce)
+    g.move(25000, override=allce)
+    g.move(25000, override=allce)
+    assert g.legs()["CE"] == [], g.legs()
+    n = len(g.actions())
+    g.move(24974)                                                    # falling: put out still fires
+    assert any(a.startswith("put out") for a in g.actions()[n:]), g.actions()[n:]
+
+
+def test_leg_exit_off_and_no_price_never_fires(universe):
+    g = v2(Rig(universe, 25000))
+    g.start()
+    g.move(25000, override={(25100, "CE"): 0.0})                     # no price (e.g. just restarted): nothing
+    assert g.legs()["CE"] == [25000, 25050, 25100]
+    g.eng.set_params(N, {"exit_leg_below": 0})
+    g.move(25000, override={(25100, "CE"): 0.2})                     # 0 = off
+    assert g.legs()["CE"] == [25000, 25050, 25100]
 
 
 def test_v2_down_mirror_and_no_early_call_in(universe):
@@ -713,3 +741,26 @@ def test_v1_grid_change_in_trade_moves_the_book_onto_100s(universe):
     g.eng.set_params(g.r.name, {"lots": 2})
     g.move(25060)
     assert all_100s(g.legs()) and set(g.lots()["CE"].values()) == {2}
+
+
+# ── SENSEX strike grid (owner 2-Dec-2026): "100s + 200s" or "Only 200s" ──
+def test_sensex_grid_200_entry_and_rolls_stay_on_round_200s(universe):
+    k0 = 78000
+    g = shaped(v2(Rig(universe, k0 + 80, name="SENSEX_SYN")), step=200)
+    g.start()
+    assert g.legs() == {"CE": [k0, k0 + 200, k0 + 400], "PE": [k0 - 400, k0 - 200, k0]}, g.legs()
+    assert g.r.state["shape"]["grid"] == 200 and g.r.state["shape"]["gap"] == 200
+    for f in (k0 + 99, k0 + 101, k0 + 250, k0 + 330, k0 + 150, k0 - 20, k0 - 150, k0 + 10):
+        g.move(f)
+        assert all(k % 200 == 0 for side in g.legs().values() for k in side), (f, g.legs(), g.actions())
+    assert g.actions() and g.actions()[0].startswith("call out")
+
+
+def test_sensex_grid_change_in_trade_moves_the_book_onto_200s(universe):
+    g = v2(Rig(universe, 78100, name="SENSEX_SYN"))
+    g.start()
+    assert g.legs()["CE"][0] == 78100
+    g.eng.set_params(g.r.name, {"step": 200})
+    g.move(78100)
+    assert all(k % 200 == 0 for side in g.legs().values() for k in side), g.legs()
+    assert g.r.state["shape"]["grid"] == 200
