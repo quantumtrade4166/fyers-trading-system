@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Algo Journal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>try { if (JSON.parse(localStorage.getItem("mcxdesk.theme")) === "light") document.documentElement.dataset.theme = "light"; } catch (e) {}</script>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0a0c0f; --panel: #11151a; --panel-2: #161b22; --line: #222a33; --line-soft: #1a2028;
+  --text: #d9dee5; --muted: #7d8794; --dim: #56606c; --accent: #f5a524; --accent-soft: rgba(245,165,36,.14);
+  --up: #1fc97a; --down: #f2525c; --live: #f2525c; --prem: #a78bfa; --syn: #38bdf8; --cepe: #f472b6;
+  --sans: Inter, system-ui, "Segoe UI", sans-serif;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f5f7; --panel: #ffffff; --panel-2: #f0f2f5; --line: #d9dde3; --line-soft: #e6e9ee;
+  --text: #1c232c; --muted: #5f6b78; --dim: #8a94a0; --accent: #c77c00; --accent-soft: rgba(199,124,0,.12);
+  --up: #0f9a5c; --down: #d63a45; --live: #d63a45; --prem: #7c3aed; --syn: #0284c7; --cepe: #c0397f;
+}
+* { box-sizing: border-box; }
+*, *::before, *::after { font-feature-settings: "tnum" 1, "zero" 0 !important; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 var(--sans); }
+button, input, select, textarea { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 6px; padding: 5px 10px; }
+button { cursor: pointer; } button:hover { border-color: var(--muted); }
+.up { color: var(--up); } .down { color: var(--down); } .mut { color: var(--muted); } .acc { color: var(--accent); }
+.lbl { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+
+.top { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--panel);
+  border-bottom: 1px solid var(--line); flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+.desks { display: flex; align-items: center; gap: 4px; font-weight: 700; letter-spacing: .08em; font-size: 14px; }
+.desks .mark { color: var(--accent); }
+.dk { color: var(--muted); text-decoration: none; padding: 2px 7px; border-radius: 5px; border: 1px solid transparent; }
+.dk:hover { color: var(--text); border-color: var(--line); }
+.dk.on { color: var(--text); border-color: var(--accent); }
+.dk .dot { color: var(--muted); margin: 0 1px; } .dk.on .dot { color: var(--accent); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: transparent; padding: 5px 11px; font-weight: 600; color: var(--muted); }
+.seg button.on { background: var(--accent-soft); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.seg .vtag { padding: 5px 9px; font-weight: 700; letter-spacing: .06em; font-size: 11px; color: var(--muted);
+  border-right: 1px solid var(--line); display: inline-flex; align-items: center; }
+.sp { flex: 1; }
+.title { font-weight: 700; letter-spacing: .1em; font-size: 13px; color: var(--accent); }
+
+main { padding: 12px 14px 48px; display: grid; gap: 12px; }
+.cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 900px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; min-width: 0; }
+.card.hero { border-color: var(--accent); }
+.big { font-size: 22px; font-weight: 700; margin-top: 2px; white-space: nowrap; }
+.sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.box { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; min-width: 0; }
+.box h3 { margin: 0; padding: 8px 12px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  border-bottom: 1px solid var(--line-soft); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.box h3 .r { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; }
+.chart { height: 320px; } .chart.mid { height: 230px; } .chart.day { height: 300px; }
+.g2 { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; }
+.g4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1200px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .g2, .g4 { grid-template-columns: minmax(0, 1fr); } }
+
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td { padding: 5px 9px; text-align: right; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em;
+  position: sticky; top: 0; background: var(--panel); }
+th:first-child, td:first-child { text-align: left; }
+td.l, th.l { text-align: left; }
+.tw { overflow: auto; }
+.tw.days { max-height: 520px; }
+tr.row { cursor: pointer; } tr.row:hover td { background: var(--panel-2); }
+tr.row.sel td { background: var(--accent-soft); }
+tr.dayhead td { background: var(--panel-2); font-weight: 700; border-top: 1px solid var(--line); }
+.tag { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 99px; border: 1px solid; letter-spacing: .03em; }
+.tag.Premium { color: var(--prem); border-color: color-mix(in srgb, var(--prem) 50%, transparent); }
+.tag.Synthetic { color: var(--syn); border-color: color-mix(in srgb, var(--syn) 50%, transparent); }
+.tag.CEPE { color: var(--cepe); border-color: color-mix(in srgb, var(--cepe) 50%, transparent); }
+.tag.live { color: #fff; background: var(--live); border-color: var(--live); }
+.why { color: var(--muted); font-size: 11.5px; }
+.bar { position: relative; height: 6px; background: var(--panel-2); border-radius: 3px; min-width: 70px; }
+.bar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+
+.cal { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; padding: 10px 12px; }
+.cal .wd { font-size: 10px; color: var(--muted); text-align: center; font-weight: 600; letter-spacing: .06em; }
+.cal .c { border-radius: 6px; padding: 5px 6px; min-height: 46px; border: 1px solid var(--line-soft); font-size: 11px; cursor: default; }
+.cal .c.t { cursor: pointer; border-color: transparent; }
+.cal .c.t:hover { outline: 1px solid var(--muted); }
+.cal .c .d { color: var(--muted); font-size: 10px; }
+.cal .c .v { font-weight: 700; font-size: 12px; margin-top: 3px; }
+.cal .mh { grid-column: 1 / -1; font-size: 11px; font-weight: 700; color: var(--muted); margin-top: 4px; letter-spacing: .06em; }
+
+.detail { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 12px; }
+@media (max-width: 1000px) { .detail { grid-template-columns: minmax(0, 1fr); } }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; padding: 10px 12px; font-size: 12.5px; }
+.kv .k { color: var(--muted); }
+.list { padding: 0 12px 10px; font-size: 12px; }
+.list div { padding: 3px 0; border-bottom: 1px dashed var(--line-soft); }
+textarea { width: 100%; min-height: 70px; resize: vertical; }
+.note { padding: 10px 12px; display: grid; gap: 6px; }
+.empty { padding: 30px; text-align: center; color: var(--muted); }
+.err { color: var(--down); padding: 10px 14px; }
+#tip { position: fixed; pointer-events: none; z-index: 20; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.35); display: none; max-width: 300px; }
+.kb { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 5px; cursor: help; }
+.kb.ok { color: var(--up); } .kb.ent { color: #fff; background: var(--up); }
+.kb.warn { color: var(--accent); border: 1px solid var(--accent); }
+.kfix { padding: 10px 12px; display: grid; gap: 6px; border-top: 1px solid var(--line-soft); }
+.kfix .msg { font-size: 12px; }
+.kfix .msg.warn { color: var(--accent); } .kfix .msg.ok { color: var(--up); }
+.kfix input { width: 130px; }
+.foot { color: var(--dim); font-size: 11.5px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="desks">
+    <span class="mark">◆</span>
+    <a class="dk" href="https://mcx.trading.contact/">MCX<span class="dot">·</span>DESK</a>
+    <a class="dk" href="https://nse.trading.contact/">NSE<span class="dot">·</span>DESK</a>
+    <a class="dk" href="https://btc.trading.contact/">BTC<span class="dot">·</span>DESK</a>
+    <a class="dk" href="/algo">ALGO</a>
+    <a class="dk on">JOURNAL</a>
+  </div>
+  <span class="seg" id="fStrat"><span class="vtag">STRATEGY</span><button data-v="all" class="on">ALL</button><button data-v="Premium">PREMIUM</button><button data-v="Synthetic">SYNTHETIC</button><button data-v="CE/PE">CE/PE</button></span>
+  <span class="seg" id="fUnd"><span class="vtag">INDEX</span><button data-v="all" class="on">ALL</button><button data-v="NIFTY">NIFTY</button><button data-v="SENSEX">SENSEX</button></span>
+  <span class="seg" id="fPnl" title="Net = after estimated charges · Gross = book P&L before charges"><button data-v="net" class="on">NET</button><button data-v="gross">GROSS</button></span>
+  <span class="sp"></span>
+  <span class="mut" id="gen"></span>
+  <a class="dk" href="/algo" title="back to the Algo desk">← ALGO</a>
+</header>
+
+<main>
+  <div id="errBox"></div>
+  <div class="cards" id="kpis"></div>
+
+  <div class="g2">
+    <div class="box">
+      <h3>Closed P&amp;L per traded day <span class="mut" style="text-transform:none;letter-spacing:0">bars = day · line = running total</span><span class="r mut" id="hBars"></span></h3>
+      <div class="chart" id="cBars"></div>
+    </div>
+    <div class="box">
+      <h3>Calendar <span class="r mut">click a day</span></h3>
+      <div id="cal"></div>
+    </div>
+  </div>
+
+  <div class="g2">
+    <div class="box">
+      <h3>Day range · best → worst → close <span class="r mut">how much of the best MTM was kept</span></h3>
+      <div class="chart mid" id="cRange"></div>
+    </div>
+    <div class="box">
+      <h3>Drawdown from the running peak</h3>
+      <div class="chart mid" id="cDD"></div>
+    </div>
+  </div>
+
+  <div class="g4" id="breaks"></div>
+
+  <div class="box">
+    <h3>Every live day (Kotak) <span class="r mut" id="hDays"></span></h3>
+    <div class="tw days"><table id="tDays"></table></div>
+  </div>
+
+  <div class="box" id="detailBox" hidden>
+    <h3 id="hDetail">Day</h3>
+    <div class="detail">
+      <div>
+        <div class="chart day" id="cDay"></div>
+        <div class="tw" style="max-height:300px"><table id="tFills"></table></div>
+      </div>
+      <div>
+        <div class="kv" id="kvDay"></div>
+        <div class="lbl" style="padding:0 12px">Exits &amp; faults</div>
+        <div class="list" id="lstEx"></div>
+        <div class="kfix">
+          <span class="lbl">Kotak check</span>
+          <div class="msg" id="kMsg"></div>
+          <div>Kotak P&amp;L for this book (contract note / Kotak P&amp;L report):</div>
+          <div><input id="kGross" placeholder="gross ₹" inputmode="decimal"> <input id="kNet" placeholder="net ₹ (optional)" inputmode="decimal">
+            <button id="kSave">Use Kotak figure</button> <span class="mut" id="kSaved"></span></div>
+          <div class="mut" style="font-size:11.5px">Blank both + save = back to the book's figure. Kotak's number then counts everywhere (bars, totals, stats).</div>
+        </div>
+        <div class="note">
+          <span class="lbl">Notes for this day</span>
+          <textarea id="note" placeholder="what happened, what you'd do differently…"></textarea>
+          <div><button id="saveNote">Save note</button> <span class="mut" id="noteMsg"></span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">
+    Gross = the live book's closed P&amp;L, rebuilt from Kotak's own order book (filled qty × Kotak average price) — ✓ means the two agree
+    to the rupee. ⚠ means something happened outside the engine (e.g. legs closed in the Kotak app on 25-Nov) — type Kotak's figure
+    for that day and it replaces the book's. Net = gross − estimated charges (statutory + ₹20 per order); for exact charges enter
+    Kotak's net from the contract note. Today's row is live until the market closes.
+  </div>
+</main>
+<div id="tip"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const rs = (v, sign = true) => v == null || isNaN(v) ? '–' : (sign && v > 0 ? '+' : v < 0 ? '−' : '') + '₹' + Math.abs(Math.round(v)).toLocaleString('en-IN');
+const cls = v => v > 0 ? 'up' : v < 0 ? 'down' : 'mut';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const tagc = s => s === 'CE/PE' ? 'CEPE' : s;
+const F = {strat: 'all', und: 'all', pnl: 'net'};
+try { Object.assign(F, JSON.parse(localStorage.getItem('algo.journal.f') || '{}')); } catch (e) {}
+let DOC = null, SEL = null;
+
+// ── charts ────────────────────────────────────────────────────────────────
+const LW = LightweightCharts;
+function mkChart(el, opts = {}) {
+  const c = LW.createChart(el, Object.assign({
+    autoSize: true,
+    layout: {background: {color: 'transparent'}, textColor: css('--muted'), fontFamily: css('--sans'), fontSize: 11},
+    grid: {vertLines: {color: css('--line-soft')}, horzLines: {color: css('--line-soft')}},
+    rightPriceScale: {borderColor: css('--line')}, timeScale: {borderColor: css('--line')},
+    crosshair: {mode: 0},
+    localization: {priceFormatter: v => rs(v, false)},
+  }, opts));
+  return c;
+}
+const CB = mkChart($('cBars'));
+const sBars = CB.addHistogramSeries({priceLineVisible: false, lastValueVisible: false});
+const sCum = CB.addLineSeries({color: css('--accent'), lineWidth: 2, priceLineVisible: false, lastValueVisible: true,
+  pointMarkersVisible: true, pointMarkersRadius: 2.5});
+sBars.createPriceLine({price: 0, color: css('--dim'), lineWidth: 1, lineStyle: 2, axisLabelVisible: false});
+const CR = mkChart($('cRange'));
+const sRange = CR.addCandlestickSeries({upColor: css('--up'), downColor: css('--down'), borderUpColor: css('--up'),
+  borderDownColor: css('--down'), wickUpColor: css('--up'), wickDownColor: css('--down'), priceLineVisible: false, lastValueVisible: false});
+sRange.createPriceLine({price: 0, color: css('--dim'), lineWidth: 1, lineStyle: 2, axisLabelVisible: false});
+const CD = mkChart($('cDD'));
+const sDD = CD.addAreaSeries({lineColor: css('--down'), topColor: 'rgba(242,82,92,.05)', bottomColor: 'rgba(242,82,92,.35)',
+  lineWidth: 2, priceLineVisible: false, invertFilledArea: true});
+const CY = mkChart($('cDay'), {timeScale: {timeVisible: true, secondsVisible: false, borderColor: css('--line')}});
+const sDay = CY.addBaselineSeries({baseValue: {type: 'price', price: 0}, lineWidth: 2, priceLineVisible: false,
+  topLineColor: css('--up'), bottomLineColor: css('--down'),
+  topFillColor1: 'rgba(31,201,122,.28)', topFillColor2: 'rgba(31,201,122,.03)',
+  bottomFillColor1: 'rgba(242,82,92,.03)', bottomFillColor2: 'rgba(242,82,92,.28)'});
+const IST = 19800;   // chart axes are UTC: shift epoch seconds to show IST clock time
+
+// ── data shaping ──────────────────────────────────────────────────────────
+const rowsF = () => (DOC ? DOC.rows : []).filter(r => (F.strat === 'all' || r.strategy === F.strat) && (F.und === 'all' || r.und === F.und));
+const val = r => F.pnl === 'net' ? r.net : r.gross;
+function byDay(rows) {
+  const m = new Map();
+  for (const r of rows) {
+    const d = m.get(r.date) || {date: r.date, weekday: r.weekday, pnl: 0, gross: 0, net: 0, charges: 0, hi: 0, lo: 0, books: [], live: false};
+    d.pnl += val(r); d.gross += r.gross; d.net += r.net; d.charges += r.charges || 0;
+    d.hi += r.mtm_high ?? Math.max(r.gross, 0); d.lo += r.mtm_low ?? Math.min(r.gross, 0);
+    d.books.push(r); d.live = d.live || r.live;
+    m.set(r.date, d);
+  }
+  return [...m.values()].sort((a, b) => a.date < b.date ? -1 : 1);
+}
+function stats(days) {
+  const v = days.map(d => d.pnl), w = v.filter(x => x > 0), l = v.filter(x => x < 0);
+  let cum = 0, peak = 0, mdd = 0, mddAt = null;
+  const curve = days.map(d => { cum += d.pnl; peak = Math.max(peak, cum); const dd = cum - peak; if (dd < mdd) { mdd = dd; mddAt = d.date; } return {d: d.date, cum, dd}; });
+  let streak = 0;
+  for (let i = v.length - 1; i >= 0; i--) { if (!streak) streak = v[i] > 0 ? 1 : v[i] < 0 ? -1 : 0; else if ((v[i] > 0) === (streak > 0) && v[i] !== 0) streak += streak > 0 ? 1 : -1; else break; }
+  const sum = a => a.reduce((s, x) => s + x, 0);
+  return {n: v.length, total: sum(v), wins: w.length, losses: l.length, winRate: v.length ? w.length / v.length * 100 : 0,
+    avgW: w.length ? sum(w) / w.length : 0, avgL: l.length ? sum(l) / l.length : 0,
+    pf: l.length ? sum(w) / Math.abs(sum(l)) : (w.length ? Infinity : 0), best: days.reduce((a, d) => !a || d.pnl > a.pnl ? d : a, null),
+    worst: days.reduce((a, d) => !a || d.pnl < a.pnl ? d : a, null), mdd, mddAt, curve, streak,
+    charges: sum(days.map(d => d.charges)), gross: sum(days.map(d => d.gross)),
+    kept: (() => { const hs = days.filter(d => d.hi > 0); return hs.length ? sum(hs.map(d => d.gross)) / sum(hs.map(d => d.hi)) * 100 : null; })()};
+}
+
+// ── render ────────────────────────────────────────────────────────────────
+function render() {
+  const rows = rowsF(), days = byDay(rows), s = stats(days);
+  const lbl = F.pnl === 'net' ? 'net' : 'gross';
+  $('kpis').innerHTML = [
+    ['hero', `Total ${lbl} P&L`, `<span class="${cls(s.total)}">${rs(s.total)}</span>`, `${s.n} traded days · ${rows.length} book-days · ` + (() => {
+      const bad = rows.filter(r => kState(r) === 'warn').length;
+      return bad ? `<span class="acc">${bad} not Kotak-checked</span>` : '<span class="up">all match Kotak</span>'; })()],
+    ['', 'Win rate', `${s.winRate.toFixed(0)}%`, `<span class="up">${s.wins} won</span> · <span class="down">${s.losses} lost</span>`],
+    ['', 'Avg win / avg loss', `<span class="up">${rs(s.avgW)}</span>`, `<span class="down">${rs(s.avgL)}</span> · ratio ${s.avgL ? (s.avgW / Math.abs(s.avgL)).toFixed(2) : '–'}`],
+    ['', 'Profit factor', isFinite(s.pf) ? s.pf.toFixed(2) : '∞', `expectancy ${rs(s.n ? s.total / s.n : 0)} / day`],
+    ['', 'Best day', `<span class="up">${rs(s.best?.pnl)}</span>`, s.best ? fmtD(s.best.date) : '–'],
+    ['', 'Worst day', `<span class="down">${rs(s.worst?.pnl)}</span>`, s.worst ? fmtD(s.worst.date) : '–'],
+    ['', 'Max drawdown', `<span class="down">${rs(s.mdd)}</span>`, s.mddAt ? 'deepest on ' + fmtD(s.mddAt) : 'none'],
+    ['', 'Charges (est.)', `<span class="down">${rs(-s.charges)}</span>`, `gross ${rs(s.gross)} → net ${rs(s.gross - s.charges)}`],
+    ['', 'Kept of best MTM', s.kept == null ? '–' : `${s.kept.toFixed(0)}%`, 'closed gross ÷ day high, on days that went green'],
+    ['', 'Current streak', s.streak ? `<span class="${s.streak > 0 ? 'up' : 'down'}">${Math.abs(s.streak)} ${s.streak > 0 ? 'win' : 'loss'}${Math.abs(s.streak) > 1 ? 's' : ''}</span>` : '–', 'consecutive traded days'],
+  ].map(([c, k, v, sub]) => `<div class="card ${c}"><div class="lbl">${k}</div><div class="big">${v}</div><div class="sub">${sub}</div></div>`).join('');
+
+  sBars.setData(days.map(d => ({time: d.date, value: d.pnl, color: d.live ? css('--accent') : d.pnl >= 0 ? css('--up') : css('--down')})));
+  sCum.setData(s.curve.map(c => ({time: c.d, value: c.cum})));
+  sRange.setData(days.map(d => ({time: d.date, open: 0, high: Math.max(d.hi, 0, d.gross), low: Math.min(d.lo, 0, d.gross), close: d.gross})));
+  sDD.setData(s.curve.map(c => ({time: c.d, value: c.dd})));
+  for (const c of [CB, CR, CD]) c.timeScale().fitContent();
+  $('hBars').textContent = days.length ? `${fmtD(days[0].date)} → ${fmtD(days.at(-1).date)}` : '';
+
+  renderCal(days);
+  renderBreaks(rows);
+  renderTable(days);
+  if (SEL && !rows.some(r => r.date === SEL.date && r.book === SEL.book)) { SEL = null; $('detailBox').hidden = true; }
+}
+const fmtD = d => { const x = new Date(d + 'T00:00:00'); return x.toLocaleDateString('en-GB', {weekday: 'short', day: '2-digit', month: 'short'}); };
+
+function renderCal(days) {
+  if (!days.length) { $('cal').innerHTML = '<div class="empty">no traded days for this filter</div>'; return; }
+  const m = new Map(days.map(d => [d.date, d])), mx = Math.max(...days.map(d => Math.abs(d.pnl)), 1);
+  const first = new Date(days[0].date + 'T00:00:00'), last = new Date(days.at(-1).date + 'T00:00:00');
+  let h = '<div class="cal">' + ['MON', 'TUE', 'WED', 'THU', 'FRI'].map(w => `<div class="wd">${w}</div>`).join('');
+  const d = new Date(first); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));        // back to Monday
+  let month = -1;
+  while (d <= last) {
+    if (d.getDay() >= 1 && d.getDay() <= 5) {
+      if (d.getMonth() !== month && d.getDay() === 1 || month === -1) {
+        if (d.getMonth() !== month) { month = d.getMonth(); h += `<div class="mh">${d.toLocaleDateString('en-GB', {month: 'long', year: 'numeric'}).toUpperCase()}</div>`; }
+      }
+      const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      const x = m.get(iso);
+      if (x) {
+        const a = .14 + .62 * Math.min(1, Math.abs(x.pnl) / mx), col = x.pnl >= 0 ? '31,201,122' : '242,82,92';
+        h += `<div class="c t" data-d="${iso}" style="background:rgba(${col},${a.toFixed(2)})"><div class="d">${d.getDate()}</div><div class="v">${rs(x.pnl)}</div></div>`;
+      } else h += `<div class="c"><div class="d">${d.getDate()}</div></div>`;
+    }
+    d.setDate(d.getDate() + 1);
+  }
+  $('cal').innerHTML = h + '</div>';
+  $('cal').querySelectorAll('.c.t').forEach(el => el.onclick = () => {
+    const r = rowsF().filter(r => r.date === el.dataset.d).sort((a, b) => Math.abs(val(b)) - Math.abs(val(a)))[0];
+    if (r) pick(r, true);
+  });
+}
+
+function group(rows, key, order) {
+  const m = new Map();
+  for (const r of rows) { const k = key(r); const g = m.get(k) || {k, n: 0, w: 0, sum: 0}; g.n++; g.w += val(r) > 0; g.sum += val(r); m.set(k, g); }
+  const out = [...m.values()];
+  return order ? out.sort((a, b) => order.indexOf(a.k) - order.indexOf(b.k)) : out.sort((a, b) => b.sum - a.sum);
+}
+function breakBox(title, gs) {
+  const mx = Math.max(...gs.map(g => Math.abs(g.sum)), 1);
+  return `<div class="box"><h3>${title}</h3><table><tr><th></th><th>days</th><th>win</th><th>P&amp;L</th><th></th></tr>` +
+    gs.map(g => `<tr><td class="l">${esc(g.k)}</td><td>${g.n}</td><td>${Math.round(g.w / g.n * 100)}%</td><td class="${cls(g.sum)}">${rs(g.sum)}</td>
+      <td style="width:34%"><div class="bar"><i style="${g.sum >= 0 ? 'left:50%' : 'right:50%'};width:${Math.abs(g.sum) / mx * 50}%;background:${g.sum >= 0 ? css('--up') : css('--down')}"></i></div></td></tr>`).join('') +
+    `</table></div>`;
+}
+function renderBreaks(rows) {
+  const dteK = r => r.dte == null ? '?' : r.dte === 0 ? 'Expiry day (0 DTE)' : r.dte === 1 ? '1 DTE' : '2+ DTE';
+  const entK = r => r.first < '09:30' ? 'Open (09:15–09:30)' : r.first < '12:00' ? 'Morning (09:30–12:00)' : r.first < '14:30' ? 'Midday (12:00–14:30)' : 'Late (after 14:30)';
+  $('breaks').innerHTML = breakBox('By strategy', group(rows, r => r.strategy)) + breakBox('By index', group(rows, r => r.und)) +
+    breakBox('By days to expiry', group(rows, dteK, ['Expiry day (0 DTE)', '1 DTE', '2+ DTE', '?'])) +
+    breakBox('By entry time', group(rows, entK, ['Open (09:15–09:30)', 'Morning (09:30–12:00)', 'Midday (12:00–14:30)', 'Late (after 14:30)']));
+}
+
+const kState = r => r.kotak ? 'entered' : r.live ? 'live' : r.check && r.check.verified ? 'ok' : 'warn';
+function kBadge(r) {
+  const s = kState(r), why = esc(r.kotak ? `Kotak figure you entered ${r.kotak.at || ''} (book said ${rs(r.book_gross)} gross)` : (r.check || {}).why || '');
+  return s === 'entered' ? `<span class="kb ent" title="${why}">K ✓</span>` : s === 'ok' ? `<span class="kb ok" title="${why}">✓</span>`
+    : s === 'live' ? '<span class="mut">live</span>' : `<span class="kb warn" title="${why}">⚠ check</span>`;
+}
+function renderTable(days) {
+  const notes = new Set((DOC?.rows || []).filter(r => r.note).map(r => r.date));
+  let h = `<tr><th class="l">Day</th><th class="l">Book</th><th>Lots</th><th>DTE</th><th>In → out</th><th>Fills</th><th>Adj</th>
+    <th>Best</th><th>Worst</th><th>Gross</th><th>Charges</th><th>Net</th><th title="✓ = matches Kotak's own fills · K = Kotak figure you entered · ⚠ = book estimate, check Kotak">Kotak</th><th class="l">How it ended</th></tr>`;
+  const n = days.reduce((a, d) => a + d.books.length, 0);
+  for (const d of [...days].reverse()) {
+    const multi = d.books.length > 1;
+    if (multi) h += `<tr class="dayhead"><td>${fmtD(d.date)}${notes.has(d.date) ? ' 📝' : ''}</td><td class="l mut">${d.books.length} books</td><td colspan="7"></td>
+      <td class="${cls(d.gross)}">${rs(d.gross)}</td><td class="down">${rs(-d.charges)}</td><td class="${cls(d.net)}">${rs(d.net)}</td><td></td><td></td></tr>`;
+    for (const r of d.books) {
+      const sel = SEL && SEL.date === r.date && SEL.book === r.book;
+      const ex = r.exits.map(x => x.why).join(' → ') || (r.live ? 'running' : '–');
+      h += `<tr class="row${sel ? ' sel' : ''}" data-d="${r.date}" data-b="${r.book}">
+        <td>${multi ? '' : fmtD(r.date) + (notes.has(r.date) ? ' 📝' : '')}</td>
+        <td class="l">${r.und} <span class="tag ${tagc(r.strategy)}">${r.strategy}</span>${r.live ? ' <span class="tag live">LIVE</span>' : ''}</td>
+        <td>${r.lots}</td><td>${r.dte ?? '–'}</td><td class="mut">${r.first.slice(0, 5)} → ${r.last.slice(0, 5)}</td>
+        <td>${r.fills}</td><td>${r.adjustments}</td>
+        <td class="up">${r.mtm_high == null ? '–' : rs(r.mtm_high)}</td><td class="down">${r.mtm_low == null ? '–' : rs(r.mtm_low)}</td>
+        <td class="${cls(r.gross)}">${rs(r.gross)}</td><td class="down">${rs(-(r.charges || 0))}</td>
+        <td class="${cls(r.net)}"><b>${rs(r.net)}</b></td><td>${kBadge(r)}</td><td class="l why">${esc(ex)}${r.faults.length ? ` · <span class="down">${r.faults.length} fault${r.faults.length > 1 ? 's' : ''}</span>` : ''}</td></tr>`;
+    }
+  }
+  $('tDays').innerHTML = days.length ? h : '<tr><td class="empty">no live days for this filter</td></tr>';
+  $('hDays').textContent = `${n} book-days · newest first · click a row for its MTM curve`;
+  $('tDays').querySelectorAll('tr.row').forEach(tr => tr.onclick = () => pick(DOC.rows.find(r => r.date === tr.dataset.d && r.book === tr.dataset.b), true));
+}
+
+// ── one day ───────────────────────────────────────────────────────────────
+async function pick(r, scroll) {
+  if (!r) return;
+  SEL = {date: r.date, book: r.book};
+  $('tDays').querySelectorAll('tr.row').forEach(tr => tr.classList.toggle('sel', tr.dataset.d === r.date && tr.dataset.b === r.book));
+  $('detailBox').hidden = false;
+  $('hDetail').innerHTML = `${fmtD(r.date)} · ${r.und} <span class="tag ${tagc(r.strategy)}">${r.strategy}</span> · ${r.book}
+    <span class="r"><b class="${cls(r.net)}">${rs(r.net)} net</b> <span class="mut">(${rs(r.gross)} gross)</span></span>`;
+  const p = r.params || {};
+  const kv = [
+    ['Lots', `${r.lots} × ${r.lot_size} qty${r.strikes ? ` · ${r.strikes} strike${r.strikes > 1 ? 's' : ''}/side` : ''}`],
+    ['Expiry', `${r.expiry || '–'} (${r.dte === 0 ? 'expiry day' : r.dte + ' DTE'})`],
+    ['First / last fill', `${r.first} → ${r.last}`],
+    ['Fills · adjustments', `${r.fills} · ${r.adjustments}${r.restarts ? ` · ${r.restarts} restart${r.restarts > 1 ? 's' : ''}` : ''}`],
+    ['Best MTM', r.mtm_high == null ? '–' : `<span class="up">${rs(r.mtm_high)}</span> <span class="mut">${r.high_at || ''}</span>`],
+    ['Worst MTM', r.mtm_low == null ? '–' : `<span class="down">${rs(r.mtm_low)}</span> <span class="mut">${r.low_at || ''}</span>`],
+    ['Kept of best', !(r.mtm_high > 0) ? '–' : r.gross > 0 ? `${Math.round(r.gross / r.mtm_high * 100)}%`
+      : `<span class="down">gave back all ${rs(r.mtm_high)} and more</span>`],
+    ['Charges (est.)', `<span class="down">${rs(-(r.charges || 0))}</span>`],
+  ];
+  const ps = [];
+  if (p.mtm_stop) ps.push(`stop ${rs(p.mtm_stop, false)}`);
+  if (p.profit_target) ps.push(`target ${rs(p.profit_target, false)}`);
+  if (p.lock_start) ps.push(`lock ${rs(p.lock_start, false)}${p.keep_pct ? ` keep ${p.keep_pct}%` : ''}`);
+  if (p.profit_floor) ps.push(`floor ${rs(p.profit_floor, false)}`);
+  if (p.step) ps.push(`grid ${p.step}`);
+  if (p.strike_gap) ps.push(`gap ${p.strike_gap}`);
+  if (p.start_otm != null) ps.push(p.start_otm ? `OTM ${p.start_otm}` : 'ATM');
+  if (p.exit_time) ps.push(`exit ${p.exit_time}`);
+  if (ps.length) kv.push(['Settings at entry', ps.join(' · ')]);
+  $('kvDay').innerHTML = kv.map(([k, v]) => `<span class="k">${k}</span><span>${v}</span>`).join('');
+  $('lstEx').innerHTML = [...r.exits.map(x => `<div><b>${x.time}</b> ${esc(x.why)}${x.mtm != null ? ` at <span class="${cls(x.mtm)}">${rs(x.mtm)}</span>` : ''}</div>`),
+    ...r.faults.map(x => `<div class="down"><b>${x.time}</b> ${esc(x.what)}</div>`)].join('') || '<div class="mut">no exit events recorded</div>';
+  const ks = kState(r), ck = r.check || {};
+  $('kMsg').className = 'msg ' + (ks === 'warn' ? 'warn' : 'ok');
+  $('kMsg').innerHTML = ks === 'entered' ? `Using the Kotak figure you entered (${esc(r.kotak.at || '')}): gross ${rs(r.kotak.gross)}${r.kotak.net != null ? `, net ${rs(r.kotak.net)}` : ''}. Book said ${rs(r.book_gross)} gross.`
+    : ks === 'ok' ? `✓ ${esc(ck.why)} — gross ${rs(ck.kotak_gross)} is what Kotak filled. Charges are still an estimate.`
+    : ks === 'live' ? 'Still trading — checked after the close.'
+    : `⚠ Book estimate, not verified: ${esc(ck.why)}. Enter Kotak's figure below.`;
+  $('kGross').value = r.kotak ? r.kotak.gross ?? '' : ''; $('kNet').value = r.kotak ? r.kotak.net ?? '' : ''; $('kSaved').textContent = '';
+  $('note').value = (DOC.rows.find(x => x.date === r.date) || {}).note || '';
+  $('noteMsg').textContent = '';
+  if (scroll) $('detailBox').scrollIntoView({behavior: 'smooth', block: 'start'});
+  sDay.setData([]); sDay.setMarkers([]); $('tFills').innerHTML = '<tr><td class="mut">loading…</td></tr>';
+  const q = `date=${r.date}&book=${r.book}`;
+  const [cv, fl] = await Promise.all([fetch('/algo/journal/curve?' + q).then(x => x.json()).catch(() => null),
+                                      fetch('/algo/journal/fills?' + q).then(x => x.json()).catch(() => null)]);
+  if (!SEL || SEL.date !== r.date || SEL.book !== r.book) return;
+  // only the traded window (+2 min before the first fill, +5 min after the last): the history keeps sampling after exit
+  const base0 = new Date(r.date + 'T00:00:00+05:30').getTime() / 1000;
+  const sec = s => { const [h, m, x] = String(s).slice(0, 8).split(':').map(Number); return base0 + h * 3600 + m * 60 + (x || 0); };
+  const lo = sec(r.first) - 120, hi = r.live ? Infinity : sec(r.last) + 300;
+  const pts = ((cv && cv.points) || []).filter(([t]) => t >= lo && t <= hi);
+  sDay.setData(pts.map(([t, v]) => ({time: Math.round(t) + IST, value: v})).filter((x, i, a) => !i || x.time > a[i - 1].time));
+  const fills = (fl && fl.fills) || [];
+  if (pts.length) {
+    const base = new Date(r.date + 'T00:00:00Z').getTime() / 1000;
+    const tOf = s => { const [h, m, sec] = s.slice(0, 8).split(':').map(Number); return base + h * 3600 + m * 60 + sec; };
+    const mk = [];
+    for (const x of r.exits) mk.push({time: tOf(x.time), position: 'aboveBar', color: css('--accent'), shape: 'arrowDown', text: x.why});
+    for (const x of r.faults.slice(0, 3)) mk.push({time: tOf(x.time), position: 'belowBar', color: css('--down'), shape: 'circle', text: 'fault'});
+    const t0 = pts[0][0] + IST, t1 = pts.at(-1)[0] + IST;
+    const snap = t => { let best = null; for (const [pt] of pts) { const v = Math.round(pt) + IST; if (best == null || Math.abs(v - t) < Math.abs(best - t)) best = v; } return best; };
+    sDay.setMarkers(mk.filter(m => m.time >= t0 - 60 && m.time <= t1 + 60).map(m => ({...m, time: snap(m.time)})).sort((a, b) => a.time - b.time));
+  } else {
+    $('tFills').innerHTML = '';
+  }
+  CY.timeScale().fitContent();
+  setTimeout(() => CY.timeScale().fitContent(), 120);   // first open: the box was hidden, so the chart had no width yet
+  $('tFills').innerHTML = `<tr><th class="l">Time</th><th class="l">Side</th><th class="l">Leg</th><th>Lots</th><th>Price</th><th class="l">Why</th></tr>` +
+    fills.map(f => `<tr><td>${esc(String(f.time).slice(0, 8))}</td><td class="l ${f.side === 'SELL' ? 'down' : 'up'}">${f.side}</td>
+      <td class="l">${(+f.strike).toLocaleString('en-IN')} ${f.kind}</td><td>${f.lots}</td><td>${(+f.price).toFixed(2)}</td>
+      <td class="l why">${esc(String(f.reason || '').slice(0, 90))}</td></tr>`).join('') + (pts.length ? '' : '<tr><td colspan="6" class="mut">no MTM history saved for this day</td></tr>');
+}
+$('kSave').onclick = async () => {
+  if (!SEL) return;
+  $('kSaved').textContent = 'saving…';
+  try {
+    const r = await (await fetch('/algo/journal/kotak', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({date: SEL.date, book: SEL.book, gross: $('kGross').value.trim(), net: $('kNet').value.trim()})})).json();
+    if (!r.ok) throw new Error(r.error);
+    const keep = {...SEL};
+    await load();
+    pick(DOC.rows.find(x => x.date === keep.date && x.book === keep.book), false);
+    $('kSaved').textContent = 'saved';
+  } catch (e) { $('kSaved').textContent = 'failed: ' + e.message; }
+};
+$('saveNote').onclick = async () => {
+  if (!SEL) return;
+  $('noteMsg').textContent = 'saving…';
+  try {
+    const r = await (await fetch('/algo/journal/note', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({date: SEL.date, note: $('note').value})})).json();
+    if (!r.ok) throw new Error(r.error);
+    DOC.rows.filter(x => x.date === SEL.date).forEach(x => x.note = r.note);
+    $('noteMsg').textContent = 'saved';
+    renderTable(byDay(rowsF()));
+  } catch (e) { $('noteMsg').textContent = 'failed: ' + e.message; }
+};
+
+// ── bar tooltip + click ───────────────────────────────────────────────────
+CB.subscribeCrosshairMove(p => {
+  const tip = $('tip');
+  if (!p.time || !p.point) { tip.style.display = 'none'; return; }
+  const d = byDay(rowsF()).find(x => x.date === p.time);
+  if (!d) { tip.style.display = 'none'; return; }
+  tip.innerHTML = `<b>${fmtD(d.date)}</b>${d.live ? ' <span class="tag live">LIVE</span>' : ''}<br>` +
+    d.books.map(r => `${r.und} <span class="tag ${tagc(r.strategy)}">${r.strategy}</span> ${r.lots} lots · <span class="${cls(val(r))}">${rs(val(r))}</span>`).join('<br>') +
+    `<br><span class="mut">gross ${rs(d.gross)} · charges ${rs(-d.charges)}</span>`;
+  const box = $('cBars').getBoundingClientRect();
+  tip.style.display = 'block';
+  tip.style.left = Math.min(box.left + p.point.x + 14, innerWidth - 310) + 'px';
+  tip.style.top = (box.top + p.point.y + 14) + 'px';
+});
+CB.subscribeClick(p => {
+  if (!p.time) return;
+  const r = rowsF().filter(r => r.date === p.time).sort((a, b) => Math.abs(val(b)) - Math.abs(val(a)))[0];
+  if (r) pick(r, true);
+});
+
+// ── filters + load ────────────────────────────────────────────────────────
+function seg(id, key) {
+  const el = $(id);
+  el.querySelectorAll('button').forEach(b => {
+    b.classList.toggle('on', b.dataset.v === F[key]);
+    b.onclick = () => { F[key] = b.dataset.v; try { localStorage.setItem('algo.journal.f', JSON.stringify(F)); } catch (e) {}
+      el.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); render(); };
+  });
+}
+seg('fStrat', 'strat'); seg('fUnd', 'und'); seg('fPnl', 'pnl');
+async function load() {
+  try {
+    const r = await fetch('/algo/journal.json');
+    const doc = await r.json();
+    if (doc.ok === false) throw new Error(doc.error);
+    DOC = doc; $('errBox').innerHTML = '';
+    $('gen').textContent = `updated ${doc.generated} IST`;
+    render();
+  } catch (e) { $('errBox').innerHTML = `<div class="err">journal not available: ${esc(e.message)}</div>`; }
+}
+load();
+setInterval(() => { if (DOC && DOC.rows.some(r => r.live)) load(); }, 15000);   // refresh only while a book is live
+</script>
+</body>
+</html>

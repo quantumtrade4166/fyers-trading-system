@@ -83,6 +83,68 @@ def register(app, owner_users):
     async def algo_page():
         return FileResponse(C.STATIC / "algo.html", headers={"Cache-Control": "no-cache"})
 
+    # ── trading journal (owner 3-Dec): every LIVE book-day's closed P&L, read from the saved files ──
+    from live_trading_options.mcx_terminal import journal as J
+
+    @app.get("/algo/journal")
+    async def journal_page():
+        return FileResponse(C.STATIC / "journal.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/algo/journal.json")
+    async def journal_data():
+        live_rows = []
+        try:                                              # today's running MTM (engine forwards the live books)
+            code, raw = await asyncio.to_thread(_fetch, "GET", "day/live", "", b"")
+            if code == 200:
+                live_rows = json.loads(raw).get("rows") or []
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        try:
+            doc = await asyncio.to_thread(J.build, live_rows)
+        except Exception as e:                            # never a blank page: say what broke
+            return _bad(f"journal: {type(e).__name__}: {e}", 500)
+        return JSONResponse(doc, headers={"Cache-Control": "no-store"})
+
+    @app.get("/algo/journal/curve")
+    async def journal_curve(date: str = "", book: str = ""):
+        doc = await asyncio.to_thread(J.curve, date, book.upper())
+        return JSONResponse(doc) if doc is not None else _bad("bad date or book")
+
+    @app.get("/algo/journal/fills")
+    async def journal_fills(date: str = "", book: str = ""):
+        doc = await asyncio.to_thread(J.fills, date, book.upper())
+        return JSONResponse({"fills": doc}) if doc is not None else _bad("bad date or book")
+
+    @app.post("/algo/journal/note")
+    async def journal_note(request: Request):
+        try:
+            doc = json.loads(await request.body() or b"{}")
+            out = J.save_note(str(doc.get("date", "")), str(doc.get("note", "")))
+        except ValueError as e:
+            return _bad(str(e))
+        try:
+            audit.write("algo", user=request.scope.get("mcx_user", "local"), op="journal/note", body=doc)
+        except Exception:
+            pass
+        return out
+
+    @app.post("/algo/journal/kotak")
+    async def journal_kotak(request: Request):
+        """Owner types Kotak's own P&L for a book-day (contract note) - it replaces the book's figure."""
+        user = request.scope.get("mcx_user", "local")
+        if user not in owner_users():
+            return _bad(f"{user} may not change Kotak P&L", 403)
+        try:
+            doc = json.loads(await request.body() or b"{}")
+            out = J.save_kotak(str(doc.get("date", "")), str(doc.get("book", "")).upper(), doc.get("gross"), doc.get("net"))
+        except ValueError as e:
+            return _bad(str(e))
+        try:
+            audit.write("algo", user=user, op="journal/kotak", body=doc)
+        except Exception:
+            pass
+        return out
+
     @app.api_route("/algo/api/{path:path}", methods=["GET", "POST"])
     async def algo_api(path: str, request: Request):
         parts = [p for p in path.strip("/").split("/") if p]

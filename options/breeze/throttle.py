@@ -26,7 +26,8 @@ from options.breeze.config import (
     PROJECT_ROOT,
 )
 
-BUDGET_PATH = PROJECT_ROOT / "config" / "breeze_call_budget.json"
+from options.breeze.config import _SFX
+BUDGET_PATH = PROJECT_ROOT / "config" / f"breeze_call_budget{_SFX}.json"
 
 
 class DailyBudgetExhausted(RuntimeError):

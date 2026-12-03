@@ -610,7 +610,9 @@ function gapOptions() {
   if (keep && [...$('bGap').options].some(o => +o.value === keep)) $('bGap').value = keep;
   if (!$('bOtm').options.length)
     $('bOtm').innerHTML = Array.from({length: 11}, (_, i) => `<option value="${i}">${i === 0 ? 'ATM (0)' : 'OTM ' + i}</option>`).join('');
+  const day = $('bDay').value;                     // keep the chosen day (grid change used to reset it to the newest)
   $('bDay').innerHTML = REC.filter(d => d.und === und).map(d => `<option value="${d.date}">${d.date} (${d.mb} MB)</option>`).join('');
+  if (day && [...$('bDay').options].some(o => o.value === day)) $('bDay').value = day;
 }
 function addChange(c = {}) {
   const el = document.createElement('span');

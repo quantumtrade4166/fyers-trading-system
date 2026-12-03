@@ -140,7 +140,8 @@ class Fetcher:
                 err = str(r.get("Error"))
                 if "no data" in err.lower():
                     break
-                if "session" in err.lower() or "token" in err.lower():
+                if any(w in err.lower() for w in ("session", "token", "invalid user")):   # 3-Dec: a 2nd login on
+                    # the same account (another job) replaces the token -> "Invalid User Details"
                     self.relogin()
                     continue
                 log(f"  index API error {err}; retry")
@@ -161,7 +162,7 @@ class Fetcher:
             status, raw, err = self.d.fetch_contract(c)
             if status != "error":
                 return pd.DataFrame(self.d.normalise(raw, c)) if raw else pd.DataFrame()
-            if any(w in err.lower() for w in ("session", "token", "expired", "auth")):
+            if any(w in err.lower() for w in ("session", "token", "expired", "auth", "invalid user")):
                 self.relogin()
                 continue
             log(f"  option error {err[:120]}; retry {attempt + 1}")
@@ -171,23 +172,44 @@ class Fetcher:
 
 def plan_days(f: Fetcher, start: str, end: str) -> list[tuple[str, str, int]]:
     """(day, expiry, dte) for every target day. Trading days = days the index has 1-min data."""
+    # shared by every job of this index (history is split across jobs / accounts): re-read before each
+    # write, merge, write via a temp file + replace so two jobs never leave half a file
     cache = OUT / "_trading_days.json"
-    known = json.loads(cache.read_text()) if cache.exists() else {}
+
+    def _read():
+        try:
+            return json.loads(cache.read_text()) if cache.exists() else {}
+        except (ValueError, OSError):
+            return {}
+    known = _read()
     days = []
     for d in pd.bdate_range(start, end):
         ds = str(d.date())
         if ds not in known:
             known[ds] = not f.index_day(ds, "1minute").empty
             cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps(known, indent=0))
+            merged = {**_read(), **known}
+            tmp = cache.with_name(f"_trading_days.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(merged, indent=0))
+            os.replace(tmp, cache)
         if known[ds]:
             days.append(ds)
     if X["code"] == "NIFTY":
         exps = sorted({str(pd.Timestamp(x).date()) for x in load_expiry_calendar("NIFTY")} | set(EXTRA_EXPIRIES))
     else:
-        # SENSEX weekly = Thursday; a Thursday holiday moves it to the trading day before
-        exps = []
-        for th in pd.date_range(start, pd.Timestamp(end) + pd.Timedelta(days=7), freq="W-THU"):
+        # History (owner 3-Dec): BSE moved the weekly Friday -> Tuesday -> Thursday, so use the expiry
+        # calendar discovered from Breeze (options.breeze.sensex_calendar) up to its last date; after it,
+        # weekly = Thursday, a Thursday holiday moves it to the trading day before.
+        try:
+            cal = [str(x) for x in load_expiry_calendar("BSESEN")]
+        except RuntimeError:
+            cal = []
+        exps = [e for e in cal if start <= e]
+        cal_end = cal[-1] if cal else ""
+        for th in pd.date_range(max(start, cal_end) if cal_end else start,
+                                pd.Timestamp(end) + pd.Timedelta(days=7), freq="W-THU"):
+            if cal_end and str(th.date()) <= cal_end:
+                continue
             if th > pd.Timestamp(end):          # past our known days: keep the Thursday itself
                 exps.append(str(th.date()))
                 continue

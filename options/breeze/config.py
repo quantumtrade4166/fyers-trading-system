@@ -18,7 +18,13 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = PROJECT_ROOT / "deployment" / ".env"
-SESSION_PATH = PROJECT_ROOT / "config" / "breeze_session.json"
+# Second ICICI account (owner 3-Dec-2026, to split big downloads): run with env BREEZE_ACCOUNT=2 and the
+# keys are read as BREEZE2_API_KEY / BREEZE2_API_SECRET / BREEZE2_USER_ID / BREEZE2_PASSWORD /
+# BREEZE2_TOTP_SECRET; its daily token and call counter live in their own files.
+ACCOUNT = (os.getenv("BREEZE_ACCOUNT") or "1").strip()
+_SFX = "" if ACCOUNT in ("", "1") else f"_{ACCOUNT}"
+_PFX = "BREEZE" if ACCOUNT in ("", "1") else f"BREEZE{ACCOUNT}"
+SESSION_PATH = PROJECT_ROOT / "config" / f"breeze_session{_SFX}.json"
 DATA_DIR = PROJECT_ROOT / "data" / "BREEZE_OPTIONS"
 MANIFEST_PATH = DATA_DIR / "download_manifest.json"
 PROBE_DIR = PROJECT_ROOT / "options" / "breeze" / "probe_results"
@@ -43,6 +49,11 @@ def _load_env() -> dict:
     return values
 
 
+def _get(env: dict, name: str) -> str:
+    key = f"{_PFX}_{name}"
+    return os.getenv(key) or env.get(key, "")
+
+
 def get_login_credentials() -> tuple[str, str, str]:
     """Return (user_id, password, totp_secret) for the headless daily login.
 
@@ -51,16 +62,16 @@ def get_login_credentials() -> tuple[str, str, str]:
     module works off the session token.
     """
     env = _load_env()
-    user_id = os.getenv("BREEZE_USER_ID") or env.get("BREEZE_USER_ID", "")
-    password = os.getenv("BREEZE_PASSWORD") or env.get("BREEZE_PASSWORD", "")
-    totp = os.getenv("BREEZE_TOTP_SECRET") or env.get("BREEZE_TOTP_SECRET", "")
+    user_id = _get(env, "USER_ID")
+    password = _get(env, "PASSWORD")
+    totp = _get(env, "TOTP_SECRET")
 
     missing = [n for n, v in (("BREEZE_USER_ID", user_id),
                               ("BREEZE_PASSWORD", password),
                               ("BREEZE_TOTP_SECRET", totp)) if not v]
     if missing:
         raise RuntimeError(
-            f"Missing {', '.join(missing)}.\n"
+            f"Missing {_PFX} {', '.join(missing)}.\n"
             f"Add them to {ENV_PATH} (the account login, not the API key):\n"
             f"    BREEZE_USER_ID=your_icici_login_id\n"
             f"    BREEZE_PASSWORD=your_password\n"
@@ -72,14 +83,14 @@ def get_login_credentials() -> tuple[str, str, str]:
 def get_credentials() -> tuple[str, str]:
     """Return (api_key, api_secret). Env vars win over .env for VPS overrides."""
     env = _load_env()
-    api_key = os.getenv("BREEZE_API_KEY") or env.get("BREEZE_API_KEY", "")
-    api_secret = os.getenv("BREEZE_API_SECRET") or env.get("BREEZE_API_SECRET", "")
+    api_key = _get(env, "API_KEY")
+    api_secret = _get(env, "API_SECRET")
 
     missing = [n for n, v in (("BREEZE_API_KEY", api_key),
                               ("BREEZE_API_SECRET", api_secret)) if not v]
     if missing:
         raise RuntimeError(
-            f"Missing {', '.join(missing)}.\n"
+            f"Missing {_PFX} {', '.join(missing)}.\n"
             f"Add them to {ENV_PATH}:\n"
             f"    BREEZE_API_KEY=your_key\n"
             f"    BREEZE_API_SECRET=your_secret"

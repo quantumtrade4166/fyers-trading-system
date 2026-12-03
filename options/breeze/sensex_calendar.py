@@ -37,7 +37,7 @@ WEEKDAY_ORDER = [3, 4, 1, 2, 0]   # Thu, Fri, Tue, Wed, Mon
 class SensexBuilder:
     def __init__(self):
         self.client = get_client()
-        self.throttle = Throttle(verbose=True)
+        self.throttle = Throttle(verbose=True, ignore_daily_cap=True)   # ICICI does not enforce the 5000/day figure; downloads run past it daily
 
     def fetch_spot(self, start, end) -> pd.DataFrame:
         """Daily SENSEX close — a few calls covers years (1000 candles/request)."""

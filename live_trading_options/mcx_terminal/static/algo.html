@@ -48,6 +48,9 @@ input.bad { border-color: var(--down); }
   border-right: 1px solid var(--line); display: inline-flex; align-items: center; }
 .seg button.on.lv { background: rgba(242,82,92,.16); box-shadow: inset 0 -2px 0 var(--live); }
 .sp { flex: 1; }
+.jrn { font-weight: 700; font-size: 11.5px; letter-spacing: .08em; padding: 5px 11px; border-radius: 6px; text-decoration: none;
+  color: var(--accent); border: 1px solid var(--accent); background: var(--accent-soft); }
+.jrn:hover { color: var(--text); }
 @media (max-width: 600px) { .desks { font-size: 11.5px; letter-spacing: .04em; flex-wrap: wrap; } .dk { padding: 2px 4px; } }
 .pill { font-size: 11px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .pill.ok { color: var(--up); border-color: color-mix(in srgb, var(--up) 40%, transparent); }
@@ -153,6 +156,7 @@ table.chain td.sp { color: var(--dim); font-size: 11.5px; }
   <span class="pill" id="feed">connecting…</span>
   <span class="badge paper" id="modeBadge">PAPER</span>
   <span class="mut" id="clock"></span>
+  <a class="jrn" href="/algo/journal" title="Trading journal: closed P&amp;L of every live day">JOURNAL</a>
 </header>
 
 <main>
