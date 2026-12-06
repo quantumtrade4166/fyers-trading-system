@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<!-- Visual check for Phase 6 (headless Edge screenshot).
+     ?mode=panel  F&O tab with RELIANCE's drawer open      ?mode=chain  NIFTY option chain
+     &fixture=1   replaces the board / chain-quote answers with made-up TEST numbers (banner shown) so
+                  the layout can be checked when no Kite token exists. Never used by the app itself. -->
+<html><body style="margin:0;background:#000">
+<div id="banner" style="display:none;position:fixed;z-index:9;left:40%;top:2px;background:#c00;color:#fff;font:bold 12px sans-serif;padding:3px 10px">TEST FIXTURE — NOT MARKET DATA</div>
+<iframe id="f" src="/" style="width:1600px;height:900px;border:0"></iframe>
+<script>
+const P = new URLSearchParams(location.search), mode = P.get('mode') || 'panel', fixture = P.get('fixture') === '1';
+const f = document.getElementById('f');
+if (fixture) {
+  document.getElementById('banner').style.display = '';
+  const w = f.contentWindow;
+  const hook = () => {
+    const real = f.contentWindow.fetch.bind(f.contentWindow);
+    f.contentWindow.fetch = async (url, opt) => {
+      const u = String(url);
+      if (u.includes('/api/fno/board')) {
+        const uni = await (await real('/api/fno/universe')).json();
+        const rows = {};
+        uni.stocks.forEach((s, i) => {
+          const pc = 100 + (i * 37) % 900, ltp = +(pc * (1 + (((i * 13) % 21) - 10) / 300)).toFixed(2);
+          const oi = 1e6 + (i * 7919) % 9e6, prev = oi * (1 - (((i * 7) % 15) - 7) / 100);
+          rows[s.symbol] = { ltp, chg: +(ltp - pc).toFixed(2), chgp: +((ltp - pc) / pc * 100).toFixed(3), o: pc, h: ltp * 1.01, l: pc * 0.99, pc,
+            v: 1e5 + (i * 104729) % 9e6, oi, oi_chg: Math.round(oi - prev), oi_chgp: +((oi - prev) / prev * 100).toFixed(2), t: 0 };
+        });
+        return new Response(JSON.stringify({ rows, source: 'kite-quote', as_of: '2026-12-04T15:29:59+05:30', note: '' }));
+      }
+      if (u.includes('/api/chainq/')) {
+        const d = await (await real(u)).json();
+        const spot = 25210, q = {};
+        d.strikes.forEach((s) => {
+          const k = s.strike, ce = Math.max(0.05, spot - k) + 40 * Math.exp(-Math.abs(spot - k) / 400), pe = Math.max(0.05, k - spot) + 40 * Math.exp(-Math.abs(spot - k) / 400);
+          const oi = (x) => Math.round(3e6 * Math.exp(-Math.abs(spot - k) / 500) * (1 + ((k / 50) % 5) / 5) * x);
+          if (s.CE) q[s.CE.token] = { ltp: +ce.toFixed(2), chgp: -8 + (k % 7), v: oi(4), oi: oi(k > spot ? 1.4 : 0.6) };
+          if (s.PE) q[s.PE.token] = { ltp: +pe.toFixed(2), chgp: 6 - (k % 5), v: oi(4), oi: oi(k < spot ? 1.4 : 0.6) };
+        });
+        if (d.underlying) q[d.underlying.token] = { ltp: spot };
+        if (d.future) q[d.future.token] = { ltp: spot + 62 };
+        return new Response(JSON.stringify({ ...d, quotes: q, spot, fut_ltp: spot + 62, source: 'kite-quote', as_of: '2026-12-04T15:29:59', note: '' }));
+      }
+      return real(url, opt);
+    };
+  };
+  f.addEventListener('load', hook, { once: true });
+  setTimeout(hook, 0);
+}
+f.onload = () => setTimeout(async () => {
+  const d = f.contentDocument, w = f.contentWindow;
+  if (mode === 'panel') {
+    if (!d.querySelector('.side-tab[data-id=fno]').classList.contains('on')) d.querySelector('.side-tab[data-id=fno]').click();
+    setTimeout(() => d.querySelectorAll('.fno-row')[3]?.click(), 1500);
+  } else {
+    await w.app.openChainFor('NIFTY');
+  }
+}, 4000);
+</script>
+</body></html>

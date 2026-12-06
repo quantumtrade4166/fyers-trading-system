@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- Visual check for Phase 7 (headless Edge screenshot).
+     ?mode=panel   Alerts side tab with the user's saved alerts      ?mode=dialog  create-alert dialog
+     ?mode=light   light theme + session breaks on a 15m chart, with every save blocked (nothing is stored) -->
+<html><body style="margin:0;background:#000">
+<iframe id="f" src="/" style="width:1600px;height:900px;border:0"></iframe>
+<script>
+const mode = new URLSearchParams(location.search).get('mode') || 'panel';
+const f = document.getElementById('f');
+if (mode === 'light') {                  // block writes so the user's own settings stay as they are
+  const block = () => { const w = f.contentWindow, real = w.fetch.bind(w);
+    w.fetch = (u, o) => (o && o.method && o.method !== 'GET' ? Promise.resolve(new Response('{"ok":true}')) : real(u, o)); };
+  setTimeout(block, 0); f.addEventListener('load', block, { once: true });
+}
+f.onload = () => setTimeout(async () => {
+  const d = f.contentDocument, w = f.contentWindow;
+  if (mode === 'light') {
+    const { settings } = await w.eval("import('/static/js/core/settings.js')");
+    settings.setTheme('light');
+    await w.app.active.setSymbol(await (await w.fetch('/api/instrument/738561')).json());
+    w.app.active.setTf && w.app.active.setTf('15');
+    return;
+  }
+  if (!d.querySelector('.side-tab[data-id=alerts]').classList.contains('on')) d.querySelector('.side-tab[data-id=alerts]').click();
+  if (mode === 'dialog') d.getElementById('tb-alert').click();
+}, 4000);
+</script>
+</body></html>

@@ -49,7 +49,8 @@ CFG = {
 X = CFG["NIFTY"]                         # set in main()
 OUT = DATA_DIR / X["out"]
 STEP = X["step"]
-EXTRA_EXPIRIES = ["2026-12-01"]          # NIFTY calendar csv ends 2026-11-23
+EXTRA_EXPIRIES = ["2026-12-01",          # NIFTY calendar csv ends 2026-11-23
+                  "2026-05-26"]          # missing from the csv (28-May holiday week)
 
 
 # ── anti-hang (the Breeze SDK has no request timeout: a VPS run once sat 11 h on one read) ──
@@ -311,7 +312,20 @@ def main() -> int:
                                                  f"dte{t})" for d, _, t in days))
     if a.plan:
         return 0
-    for d, e, t in sorted(days, reverse=True):
+    # Priority window (owner 6-Dec: NIFTY 0/1 DTE Jan-2026 -> closing-auction start first):
+    # config/breeze_1s_priority.json {"NIFTY": {"start": "2026-01-01", "end": "2026-08-02", "max_dte": 1}}
+    pr = {}
+    try:
+        pr = json.loads((Path(__file__).resolve().parents[2] / "config" / "breeze_1s_priority.json").read_text()).get(a.index, {})
+    except (OSError, ValueError):
+        pass
+    def _first(x):
+        d, _, t = x
+        return bool(pr) and pr.get("start", "") <= d <= pr.get("end", "9999") and t <= pr.get("max_dte", 9)
+    order = sorted([x for x in days if _first(x)], reverse=True) + sorted([x for x in days if not _first(x)], reverse=True)
+    if pr:
+        log(f"priority first: {sum(map(_first, days))} days {pr}")
+    for d, e, t in order:
         run_day(f, d, e, t)
     log("ALL DONE")
     return 0

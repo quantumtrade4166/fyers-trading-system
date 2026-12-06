@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- Visual check for Phase 5 (headless Edge screenshot): opens the layout menu, or moves the mouse
+     over the first chart so the synced crosshair shows on the others. ?mode=menu | cross -->
+<html><body style="margin:0;background:#000">
+<iframe id="f" src="/" style="width:1600px;height:900px;border:0"></iframe>
+<script>
+const mode = new URLSearchParams(location.search).get('mode') || 'cross';
+const f = document.getElementById('f');
+f.onload = () => setTimeout(() => {
+  const d = f.contentDocument, w = f.contentWindow;
+  if (mode === 'menu') { d.getElementById('tb-layout').click(); return; }
+  // synthetic mouse events don't reach the chart library, so play the crosshair event it would send
+  const p = w.app.panes[0];
+  const t = p.bars[p.bars.length - 20][0], price = p.bars[p.bars.length - 20][4];
+  p.chart.setCrosshairPosition(price, t, p.series);
+  w.app.hover = p;
+  p.events.emit('crosshair', { time: t, point: { x: 0, y: p.series.priceToCoordinate(price) }, paneIndex: 0 });
+}, 5000);
+</script>
+</body></html>

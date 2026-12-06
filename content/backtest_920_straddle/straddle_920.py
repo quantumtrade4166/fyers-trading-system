@@ -28,7 +28,7 @@ ENTRY_T = pd.Timestamp("09:20").time()
 EXIT_T = pd.Timestamp("15:15").time()
 SL_PCT = 0.25
 SLIP = 0.5            # points per fill
-LOT = 75              # qty used only to turn rupee charges into points
+LOT = 65              # NIFTY lot size today (qty); used for rupee charges and ₹-per-lot figures
 BROKERAGE = 20.0      # Rs per order
 
 

@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<!-- Responsive check: the terminal in a frame of a given size (?w=390&h=844), for headless screenshots
+     (headless browsers enforce a minimum window width, so small screens are framed instead). -->
+<html><body style="margin:0;background:#555">
+<script>
+const P = new URLSearchParams(location.search);
+document.write(`<iframe src="/" style="width:${P.get('w') || 390}px;height:${P.get('h') || 844}px;border:0;display:block"></iframe>`);
+</script>
+</body></html>
