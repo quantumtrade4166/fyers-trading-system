@@ -137,6 +137,21 @@ table.chain tr.synline td { padding: 0; height: 3px; background: var(--accent); 
 table.chain tr.tot td { font-weight: 700; border-top: 1px solid var(--line); }
 table.chain th.gc { color: var(--ce); } table.chain th.gp { color: var(--pe); }
 table.chain td.sp { color: var(--dim); font-size: 11.5px; }
+/* owner 7-Dec: hedge panel under the option chain */
+.colL { display: grid; gap: 12px; }
+.hset { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px 12px 6px; align-items: end; }
+.hset .ck { grid-column: span 2; }
+.hset label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.hset input, .hset select { width: 100%; }
+.hset .ck { flex-direction: row; gap: 10px; align-items: center; padding-bottom: 6px; }
+.hset .ck span { display: inline-flex; gap: 4px; align-items: center; font-weight: 600; }
+.hset .ck input { width: auto; }
+.hctl { display: flex; gap: 8px; align-items: center; padding: 4px 12px 10px; flex-wrap: wrap; }
+.hstat { padding: 8px 12px; border-top: 1px solid var(--line-soft); font-size: 12.5px; color: var(--muted); }
+.hstat b { color: var(--text); }
+.hstat.err { color: var(--down); } .hstat.ok b { color: var(--up); }
+#tHedge td, #tHedge th { padding: 4px 8px; }
+#tHedge tr.closed td { color: var(--dim); }
 </style>
 </head>
 <body>
@@ -166,6 +181,25 @@ table.chain td.sp { color: var(--dim); font-size: 11.5px; }
     <h3>Option chain · our positions <span class="r mut" id="hChain">shaded = in the money · orange line = synthetic</span></h3>
     <div class="chainw"><table class="chain" id="tChain"></table></div>
   </div>
+   <div class="box" id="hedgeBox">
+    <h3>Hedges <span class="r mut" id="hHedge">OTM strike closest to your price · Save = lots follow · Deploy = move to the price</span></h3>
+    <div class="hset">
+      <label title="Buys, on each ticked side, the out-of-the-money strike whose price is CLOSEST to this"><span class="lbl">Price ₹</span><input type="number" id="hPx" min="0.05" step="0.05"></label>
+      <label><span class="lbl">Lots</span><input type="number" id="hLots" min="1" step="1"></label>
+      <label title="Bought once a day at this time (Mon-Fri). Set it a few seconds BEFORE the entry time so Kotak sees the hedges first"><span class="lbl">Time</span><input type="text" id="hTime" class="tm" placeholder="09:15:05" maxlength="8" inputmode="numeric"></label>
+      <label><span class="lbl">Auto</span><select id="hOn"><option value="1">On</option><option value="0">Off</option></select></label>
+      <label class="ck"><span><input type="checkbox" id="hCe"><span class="ce">CE</span></span><span><input type="checkbox" id="hPe"><span class="pe">PE</span></span></label>
+    </div>
+    <div class="hctl">
+      <button id="hSave">Save</button>
+      <button class="go" id="hNow" title="No hedges held: buy them now. Hedges held: move each side to the strike closest to the price (new one bought first, then the old one sold)">Deploy now</button>
+      <button class="kill" id="hExit" title="Sell every hedge now">Exit hedges</button>
+      <button id="hClear" title="Forget today's hedge record so the timer buys again (only when nothing is held)">Clear</button>
+      <span class="mut" id="hMsg"></span>
+    </div>
+    <div class="hstat" id="hStat"></div>
+    <div class="tw" style="max-height:200px"><table id="tHedge"></table></div>
+   </div>
   </div>
   <div class="colM">
   <div class="cards">
@@ -634,6 +668,73 @@ async function disarm() {
   const j = await api(`/live/${BOOK()}/arm`, {armed: false}); if (!j.ok) alert(j.error || 'refused'); refresh();
 }
 
+// ── hedges (owner 7-Dec): auto buy of the strikes closest to a price, exited by the owner ──
+let HG = null, hDirty = false, hBusy = false, hBook = null;
+['hPx', 'hLots', 'hTime', 'hOn', 'hCe', 'hPe'].forEach(id => { $(id).oninput = $(id).onchange = () => { hDirty = true; $('hMsg').textContent = 'unsaved'; }; });
+function hedgeView(h) {
+  HG = h;
+  if (!h || h.ok === false) { $('hStat').className = 'hstat err'; $('hStat').textContent = (h && h.error) || 'hedges not available'; $('tHedge').innerHTML = ''; return; }
+  const s = h.settings;
+  if (!hDirty || hBook !== BOOK()) {
+    hBook = BOOK(); hDirty = false;
+    $('hPx').value = s.price; $('hLots').value = s.lots; $('hTime').value = s.time; $('hOn').value = s.on ? '1' : '0';
+    $('hCe').checked = !!s.ce; $('hPe').checked = !!s.pe; $('hMsg').textContent = '';
+  }
+  const lot = (ROW && ROW.lot) || 0;
+  const heldK = new Set((h.legs || []).filter(x => x.units).map(x => x.kind + x.strike));
+  const pv = Object.entries(h.preview || {}).map(([k, v]) => v ? `<span class="${k.toLowerCase()}">${k}</span> <b>${num(v.strike, 0)}</b> @ ${num(v.price)}${heldK.has(k + v.strike) ? ' (held)' : ''}` : `<span class="${k.toLowerCase()}">${k}</span> no price yet`).join(' · ');
+  const notArmed = h.live && !h.armed ? ' · <span class="down">LIVE not armed - nothing will be bought</span>' : '';
+  const st = {waiting: s.on ? `Waiting for <b>${esc(s.time)}</b>${notArmed}` : 'Auto is <b>off</b>' + notArmed,
+              working: '<b>Sending orders…</b>', holding: `<b>Holding</b> · last action ${esc(h.done_at || '')}`, done: '<b>Holding</b>',
+              exited: `<b>Exited</b> at ${esc(h.done_at || '')}`, failed: '<span class="down">Not bought</span>',
+              missed: '<span class="acc">Missed</span>', skipped: '<span class="acc">Skipped</span>',
+              unknown: '<span class="down">ORDER STATE UNKNOWN - CHECK KOTAK</span>'}[h.status] || esc(h.status);
+  $('hStat').className = 'hstat' + (h.status === 'unknown' || h.status === 'failed' ? ' err' : h.status === 'holding' ? ' ok' : '');
+  $('hStat').innerHTML = `${st}${pv ? ` · ${h.held ? 'Deploy moves to' : 'would buy'} ${pv}` : ''}${h.msg ? `<div>${esc(h.msg)}</div>` : ''}`;
+  const legs = (h.legs || []).filter(x => x.units || x.realized);
+  $('tHedge').innerHTML = !legs.length ? '' : `<tr><th>Hedge</th><th>Lots</th><th>Avg</th><th>LTP</th><th>P&amp;L</th>${h.live ? '<th title="What Kotak holds in this contract (whole account)">At Kotak</th>' : ''}</tr>` +
+    legs.map(x => `<tr class="${x.units ? '' : 'closed'}"><td><span class="${String(x.kind).toLowerCase()}">${esc(x.kind)}</span> ${num(x.strike, 0)}${x.units ? '' : ' · closed'}</td><td>${x.lots ?? '–'}</td><td>${num(x.avg)}</td><td>${num(x.ltp)}</td><td class="${cls(x.pnl)}">${rs(x.pnl)}</td>` +
+      (h.live ? `<td>${x.kotak_units == null ? '–' : x.kotak_units > 0 ? `${lot ? num(x.kotak_units / lot, 0) + ' lots' : x.kotak_units}` : '<span class="mut">closed</span>'}</td>` : '') + '</tr>').join('') +
+    (legs.length > 1 ? `<tr class="tot"><td>Total</td><td></td><td></td><td></td><td class="${cls(h.pnl)}">${rs(h.pnl)}</td>${h.live ? '<td></td>' : ''}</tr>` : '');
+  $('hNow').disabled = h.busy || h.status === 'unknown';
+  $('hNow').textContent = h.held ? 'Deploy (move to price)' : 'Deploy now';
+  $('hExit').disabled = h.busy || !h.held;
+}
+async function refreshHedge() {
+  if (hBusy) return; hBusy = true;
+  try { hedgeView(await api(`/hedge/${BOOK()}`)); } catch (e) {} finally { hBusy = false; }
+}
+$('hSave').onclick = async () => {
+  if (!timeOk($('hTime').value)) { $('hTime').classList.add('bad'); $('hMsg').textContent = 'time must be HH:MM:SS'; return; }
+  $('hTime').classList.remove('bad'); $('hTime').value = hhmmss($('hTime').value);
+  const b = {action: 'save', price: +$('hPx').value, lots: +$('hLots').value, time: $('hTime').value, on: $('hOn').value === '1', ce: $('hCe').checked, pe: $('hPe').checked};
+  const o = HG && HG.settings;
+  if (HG && HG.held && o && (b.lots !== o.lots || b.ce !== o.ce || b.pe !== o.pe) && !confirm(`Hedges are held: they change NOW${MODE === 'live' ? ' with REAL orders' : ''}.\n` +
+      `Lots ${o.lots} → ${b.lots}${b.ce !== o.ce ? `, CE ${b.ce ? 'on' : 'OFF (sold)'}` : ''}${b.pe !== o.pe ? `, PE ${b.pe ? 'on' : 'OFF (sold)'}` : ''}.\n` +
+      `${b.lots < o.lots ? 'The extra lots are SOLD.' : b.lots > o.lots ? 'More lots of the same strikes are BOUGHT.' : ''} Continue?`)) return;
+  if (MODE === 'live' && b.on && !(HG && HG.held) && !confirm(`LIVE hedges for ${BOOK()}: every trading day at ${b.time} BUY ${b.lots} lot(s) of the ${[b.ce && 'CE', b.pe && 'PE'].filter(Boolean).join(' + ')} strike closest to ₹${b.price} with REAL orders on Kotak P (only while the book is ARMED).
+Fewer lots on Save sell the extra; Exit hedges sells them all. Save?`)) return;
+  const j = await api(`/hedge/${BOOK()}`, b);
+  $('hMsg').textContent = j.ok ? 'saved' : (j.error || 'refused'); if (j.ok) hDirty = false; refreshHedge();
+};
+$('hNow').onclick = async () => {
+  if (hDirty) { alert('Save the hedge settings first'); return; }
+  const s = HG && HG.settings; if (!s) return;
+  const pv = Object.entries((HG && HG.preview) || {}).map(([k, v]) => v ? `${k} ${v.strike} @ ~${v.price}` : `${k} (no price)`).join(', ');
+  const what = HG.held ? `MOVE the hedges to the strikes closest to ₹${s.price} (new ones bought first, then the old ones sold; a side already on that strike only gets its lots fixed)`
+                       : `buy ${s.lots} lot(s) of hedges NOW`;
+  if (!confirm(`${MODE === 'live' ? 'REAL ORDERS: ' : 'PAPER: '}${what} on ${BOOK()}?\n${pv}`)) return;
+  const j = await api(`/hedge/${BOOK()}`, {action: 'deploy'}); if (!j.ok) alert(j.error || 'refused'); refreshHedge();
+};
+$('hExit').onclick = async () => {
+  if (!confirm(`${MODE === 'live' ? 'REAL ORDERS: ' : 'PAPER: '}SELL every hedge on ${BOOK()} now?${MODE === 'live' ? '\n(Never more than Kotak holds.)' : ''}`)) return;
+  const j = await api(`/hedge/${BOOK()}`, {action: 'exit'}); if (!j.ok) alert(j.error || 'refused'); refreshHedge();
+};
+$('hClear').onclick = async () => {
+  if (!confirm(`Clear today's hedge record on ${BOOK()} so hedges can be bought again?`)) return;
+  const j = await api(`/hedge/${BOOK()}`, {action: 'clear'}); if (!j.ok) alert(j.error || 'refused'); refreshHedge();
+};
+
 // ── switches + loops ───────────────────────────────────────────────────
 function paintSwitches() {
   document.querySelectorAll('.verSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === VER && b.dataset.m === MODE));
@@ -641,7 +742,7 @@ function paintSwitches() {
   $('modeBadge').className = 'badge ' + (MODE === 'live' ? 'live' : 'paper'); $('modeBadge').textContent = MODE === 'live' ? 'LIVE · Kotak P' : 'PAPER';
   document.title = `Algo · ${VNAME()} · ${UND} ${MODE === 'live' ? 'LIVE' : 'paper'}`;
 }
-function switched() { dirty = false; histBook = null; lastLv = ''; paintSwitches(); refresh(); loadHistory(true); renderLow(); }
+function switched() { dirty = false; hDirty = false; histBook = null; lastLv = ''; paintSwitches(); refresh(); refreshHedge(); loadHistory(true); renderLow(); }
 document.querySelectorAll('#undSeg button').forEach(b => b.onclick = () => { UND = b.dataset.u; lset('algo_und', UND); switched(); });
 document.querySelectorAll('.verSeg button').forEach(b => b.onclick = () => { VER = b.dataset.v; MODE = b.dataset.m; lset('algo_ver', VER); lset('algo_mode', MODE); switched(); });
 
@@ -660,7 +761,8 @@ setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString('en-I
 setInterval(refresh, 300);                       // owner 25-Nov: faster screen (was 1 s)
 setInterval(() => loadHistory(false), 500);      // (was 2 s)
 setInterval(() => { if (low !== 'days') renderLow(); }, 3000);
-paintSwitches(); refresh(); loadHistory(true); renderLow();
+setInterval(refreshHedge, 1000);
+paintSwitches(); refresh(); refreshHedge(); loadHistory(true); renderLow();
 </script>
 </body>
 </html>

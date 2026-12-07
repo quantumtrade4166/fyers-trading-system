@@ -332,7 +332,11 @@ class Engine:
         if C.is_live(name):
             from live_trading_options.cepe_imbalance.live import KotakLiveBook
             bf = lambda n, m, d, persist: KotakLiveBook(n, m, self.live, d, persist)
-        return self._attach(Runner(name, self.market, strategy_name, date=date, persist=self.persist, book_factory=bf))
+        r = self._attach(Runner(name, self.market, strategy_name, date=date, persist=self.persist, book_factory=bf))
+        if C.is_syn(name):                                   # owner 7-Dec: timed hedge buys (Synthetic / Premium)
+            from live_trading_options.cepe_imbalance.hedge import Hedge
+            r.hedge = Hedge(r, self)
+        return r
 
     # ── live guard: an order that could not be completed -> flatten + stop the book ──
     def live_guard(self, r):
@@ -463,6 +467,11 @@ class Engine:
         # open positions are always watched
         if r:
             keys += [k for k, p in r.book.positions.items() if p.lots]
+            if getattr(r, "hedge", None):                    # hedge candidates (while waiting) + bought hedges
+                try:
+                    keys += r.hedge.watch_keys()
+                except Exception:
+                    log.exception("%s hedge keys", name)
         return keys
 
     def feed_wanted(self, name) -> bool:
@@ -472,7 +481,8 @@ class Engine:
             return True
         r = self.runners[name]
         armed = bool(self.live and self.live.control.armed(name))
-        return armed or r.running or any(p.lots for p in r.book.positions.values())
+        hedged = bool(getattr(r, "hedge", None) and r.hedge.doc["legs"])      # keep pricing bought hedges
+        return armed or r.running or hedged or any(p.lots for p in r.book.positions.values())
 
     def refresh_subscriptions(self) -> int:
         new = 0
@@ -663,6 +673,15 @@ class Engine:
             self.start(n, how="auto")
             r.save_state()
 
+    def hedge_tick(self, r, now):
+        h = getattr(r, "hedge", None)
+        if h is None:
+            return
+        try:
+            h.tick(now)
+        except Exception:
+            log.exception("%s hedge timer", r.name)
+
     def manual_order(self, name, strike, kind, side, lots, expiry_n=None):
         with self.lock:
             r = self.runners[name]
@@ -693,6 +712,7 @@ class Engine:
                 if self.live_async and n in self.live_locks:
                     continue                                 # its own worker runs it (live_step)
                 self.maybe_auto_start(n, r, now)
+                self.hedge_tick(r, now)
                 if r.live:
                     self.live_timer(n, r, now)
                 if not r.running or r.square_off_done:
@@ -731,6 +751,7 @@ class Engine:
             self.live_busy[n] = time.time()
             try:
                 if timer:
+                    self.hedge_tick(r, now)                  # before auto-start: same second -> hedges go first
                     self.maybe_auto_start(n, r, now)
                     self.live_timer(n, r, now)
                 if getattr(r, "pending_start", False):

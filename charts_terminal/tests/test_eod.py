@@ -1,4 +1,5 @@
 """NSE end-of-day prices for the chain / F&O board when Kite is not logged in."""
+import calendar
 import datetime as dt
 import sys
 
@@ -42,3 +43,31 @@ def test_eod_quotes(tmp_path, monkeypatch):
     assert eq["RELIANCE"]["last_price"] == 1341.6 and eq["RELIANCE"]["ohlc"]["close"] == 1335.7
     assert len(asked) == n + 1                                                       # cash file: one more call
     assert E.label(d) == "NSE end-of-day close 04-Dec-2026"
+
+
+IND = ("Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value,Points Change,"
+       "Change(%),Volume,Turnover (Rs. Cr.),P/E,P/B,Div Yield\n"
+       "Nifty 50,04-12-2026,25677.65,25802.65,25457.15,25698.9,50.4,.2,296632748,1,1,1,1\n"
+       "Nifty Financial Services,04-12-2026,1,2,0.5,1.5,0,0,1,1,1,1,1\n")
+
+
+def test_daily_after(tmp_path, monkeypatch):
+    monkeypatch.setattr(E, "DIR", tmp_path)
+    monkeypatch.setattr(E, "ist_now", lambda: dt.datetime(2026, 12, 6, 18, 0))
+    files = {("cm", dt.date(2026, 12, 4)): CM, ("ind", dt.date(2026, 12, 4)): IND}
+    asked = []
+
+    def fetch(seg, d):
+        asked.append((seg, d))
+        t = files.get((seg, d))
+        return t.encode() if t else None
+    f = E.EodFiles(fetch=fetch)
+    eq = f.daily_after("EQ", "RELIANCE", dt.date(2026, 12, 2))        # 3-Dec missing (holiday-like), 4-Dec there
+    assert len(eq) == 1 and eq["c"].iloc[0] == 1341.6 and eq["v"].iloc[0] == 16641669
+    assert eq["t"].iloc[0] == calendar.timegm(dt.date(2026, 12, 4).timetuple())
+    assert {d for _, d in asked} == {dt.date(2026, 12, 3), dt.date(2026, 12, 4)}   # no weekend days asked
+    ix = f.daily_after("INDEX", "NIFTY 50", dt.date(2026, 12, 1))
+    assert ix["c"].tolist() == [25698.9] and ix["v"].tolist() == [0]
+    assert f.daily_after("INDEX", "NIFTY FIN SERVICE", dt.date(2026, 12, 3))["c"].tolist() == [1.5]
+    assert not len(f.daily_after("EQ", "RELIANCE", dt.date(2026, 12, 4)))
+    assert not len(f.daily_after("FUT", "X", dt.date(2026, 12, 1)))

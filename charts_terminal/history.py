@@ -24,6 +24,7 @@ import pandas as pd
 
 from . import aggregate as A
 from . import integrity as I
+from . import eod as EOD
 from .config import CACHE, KITE_MAX_DAYS, KITE_PACE_S, REPO, ist_now, load_env
 
 log = logging.getLogger("charts.history")
@@ -195,6 +196,7 @@ class HistoryService:
         self.inst = instruments
         self.kite = kite or KiteSource()
         self.local = local or LocalSource()
+        self.eod = EOD.EodFiles()                # NSE end-of-day files: daily days the archives lack
         self._today_mem: dict = {}            # (token, interval, day) -> (time, df)
         self._file_locks: dict = {}
         self._glock = threading.Lock()
@@ -255,6 +257,21 @@ class HistoryService:
         b = A.to_chart_time(dt.datetime.combine(end + dt.timedelta(days=1), dt.time(0, 0)))
         return out[(out["t"] >= a) & (out["t"] < b)]
 
+    def _topup_daily(self, daily: pd.DataFrame, inst, before: int | None) -> tuple[pd.DataFrame, str]:
+        """Add the NSE trading days after the last daily candle from NSE's end-of-day files (offline only)."""
+        if before is not None or inst.exchange != "NSE" or inst.kind not in ("EQ", "INDEX") or not len(daily):
+            return daily, ""
+        last = dt.datetime.fromtimestamp(int(daily["t"].iloc[-1]), dt.timezone.utc).date()
+        try:
+            add = self.eod.daily_after(inst.kind, inst.symbol, last)
+        except Exception as e:
+            log.warning("eod top-up %s: %s", inst.symbol, e)
+            return daily, ""
+        if not len(add):
+            return daily, ""
+        out = pd.concat([daily, add], ignore_index=True)
+        return out, f"{len(add)} newest day{'s' if len(add) > 1 else ''} from NSE end-of-day files."
+
     def _kite_cache(self, token: int, interval: str) -> pd.DataFrame | None:
         """The final-day candles saved by _kite_range (no Kite call). None when nothing is saved."""
         pq, _ = self._paths(token, interval)
@@ -311,11 +328,14 @@ class HistoryService:
             if before is not None:
                 raw = raw[raw["t"] < before]
             if len(raw):
+                extra = ""
+                if base[0] == "day":
+                    raw, extra = self._topup_daily(raw, inst, before)
                 got = A.aggregate(raw, tf, exch) if base[1] != tf_minutes(tf) or tf.kind != "m" else raw
                 more = bm is not None or (tf.kind in ("D", "W", "M") and self.local.has_daily(inst.symbol, inst.kind))
                 last = A.chart_time_to_ist(int(raw["t"].iloc[-1]))
                 when = f"{last:%d-%b-%Y %H:%M}" if base[0] != "day" else f"{last:%d-%b-%Y}"
-                note = f"Saved Kite candles — Kite unavailable ({self.kite.error}). Data ends {when}."
+                note = f"Saved Kite candles — Kite unavailable ({self.kite.error}). Data ends {when}. {extra}".strip()
                 note = f"{note} {I.describe(rep)}".strip()
                 return _answer(got.tail(count), "kite-cache", len(got) <= count and not more, note)
         # offline fallback 2: the archives
@@ -323,16 +343,37 @@ class HistoryService:
             raw = self.local.daily(inst.token, inst.symbol, inst.kind)
             if before is not None:
                 raw = raw[raw["t"] < before]
+            raw, extra = self._topup_daily(raw, inst, before)
             got = raw if (tf.kind == "D" and tf.n == 1) else A.aggregate(raw, tf, exch)
             last = A.chart_time_to_ist(int(raw["t"].iloc[-1])) if len(raw) else None
             note = (f"Offline daily archive (NSE bhavcopy, adjusted) — Kite unavailable ({self.kite.error}). "
-                    f"Data ends {last:%d-%b-%Y}." if last else "Offline daily archive")
+                    f"Data ends {last:%d-%b-%Y}. {extra}".strip() if last else "Offline daily archive")
             note = f"{note} {I.describe(self.local.rep.get(('D', inst.token), {}))}".strip()
             return _answer(got.tail(count), "local-daily", len(got) <= count, note)
+        if bm is None and tf.kind in ("D", "W", "M") and inst.exchange == "NSE" and inst.kind in ("EQ", "INDEX"):
+            # no archive at all (e.g. NIFTY BANK): the last few months from NSE's end-of-day files alone
+            start = ist_now().date() - dt.timedelta(days=EOD.TOPUP_MAX_DAYS + 1)
+            try:
+                raw = self.eod.daily_after(inst.kind, inst.symbol, start)
+            except Exception as e:
+                log.warning("eod-only daily %s: %s", inst.symbol, e)
+                raw = pd.DataFrame(columns=COLS)
+            if before is not None:
+                raw = raw[raw["t"] < before]
+            if len(raw):
+                got = raw if (tf.kind == "D" and tf.n == 1) else A.aggregate(raw, tf, exch)
+                first = A.chart_time_to_ist(int(raw["t"].iloc[0]))
+                last = A.chart_time_to_ist(int(raw["t"].iloc[-1]))
+                note = (f"NSE end-of-day files only — Kite unavailable ({self.kite.error}) and no archive for "
+                        f"{inst.symbol}. {first:%d-%b-%Y} to {last:%d-%b-%Y}.")
+                return _answer(got.tail(count), "nse-eod", True, note)
         if bm is None:
             if self.local.has_daily(inst.symbol, inst.kind):
                 raise NoData(f"Intraday {inst.symbol} needs Kite ({self.kite.error}). "
                              f"Daily, weekly and monthly charts are available offline back to 2005 — pick 1D.")
+            if inst.exchange == "NSE" and inst.kind in ("EQ", "INDEX"):
+                raise NoData(f"Intraday {inst.symbol} needs Kite ({self.kite.error}). Daily charts of the last few "
+                             f"months are available from NSE's end-of-day files — pick 1D.")
             raise NoData(f"Kite unavailable ({self.kite.error}) and no local archive for {inst.symbol}")
         if tf.kind == "m" and tf.n % bm:
             raise NoData(f"{tf.n}-minute bars need Kite ({self.kite.error}). The offline archive for {inst.symbol} is {bm}-minute bars; pick a multiple of {bm}.")
@@ -343,8 +384,14 @@ class HistoryService:
             got = raw
         elif tf.kind == "m":
             got = A.aggregate(raw.tail(count * (tf.n // bm) + 400), tf, exch)
-        else:
-            got = A.aggregate(raw, tf, exch)
+        else:                                         # D/W/M: daily first, then the NSE days it lacks
+            daily, extra = self._topup_daily(A.aggregate(raw, A.parse_tf("D"), exch), inst, before)
+            got = daily if (tf.kind == "D" and tf.n == 1) else A.aggregate(daily, tf, exch)
+            if extra:
+                last = A.chart_time_to_ist(int(daily["t"].iloc[-1]))
+                note = f"Offline archive — Kite unavailable ({self.kite.error}). Data ends {last:%d-%b-%Y}. {extra}"
+                note = f"{note} {I.describe(self.local.rep.get(inst.token, {}))}".strip()
+                return _answer(got.tail(count), self.local.name, len(got) <= count, note)
         complete = len(got) <= count
         last = A.chart_time_to_ist(int(raw["t"].iloc[-1])) if len(raw) else None
         note = (f"Offline archive — Kite unavailable ({self.kite.error}). "

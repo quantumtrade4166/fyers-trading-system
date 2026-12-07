@@ -5,7 +5,7 @@ tick_recorder/store.py — tick journal (live) + compact 15-minute column files 
 Files (per index, per 15-minute IST slot):
   data/ticks/{date}/{INDEX}_{HHMM}.trec.tmp   live journal, written every 2 s. "*.tmp" is skipped by the
                                               Drive backup, so the bulky journal never reaches Drive.
-  data/ticks/{date}/{INDEX}_{HHMM}.tcol       the kept file: written once when the slot is over (~4 bytes
+  data/ticks/{date}/{INDEX}_{HHMM}.tcol       the kept file: written at night (PACK_WINDOW, from 00:30 IST) (~4 bytes
                                               a tick vs ~15 in the journal), then the journal is deleted.
 Why: the Drive mirror is copy-only (a file deleted on the VPS stays on Drive), so compacting AFTER a
 backup would leave both copies there forever; and a growing file is re-uploaded every 10 minutes.
@@ -50,6 +50,9 @@ NONE_U = 0xFFFFFFFF
 FLUSH_S = 2.0
 SLOT_MIN = 15
 GRACE_S = 45                     # a slot is packed this long after it ends (late ticks still land)
+# Owner 7-Dec-2026: packing (lzma, a separate process per slot) runs ONLY at night, never while NSE / MCX are
+# open: journals are kept all day (readers merge them) and packed in one batch from 00:30 IST.
+PACK_WINDOW = ("00:30", "08:30")  # IST [from, until)
 MAGIC = b"TCOL1"
 FIELDS = ("ltp", "bid", "ask", "bq", "aq", "vol", "oi", "ets")
 PRICE = ("ltp", "bid", "ask")
@@ -68,6 +71,13 @@ def slot_of(t: float):
     d = dt.datetime.fromtimestamp(t, IST)
     m = d.minute - d.minute % SLOT_MIN
     return d.date().isoformat(), f"{d.hour:02d}{m:02d}"
+
+
+def in_pack_window(now: float | None = None, window=PACK_WINDOW) -> bool:
+    if not window:
+        return True
+    t = dt.datetime.fromtimestamp(now or time.time(), IST).strftime("%H:%M")
+    return window[0] <= t < window[1]
 
 
 # ── journal ─────────────────────────────────────────────────────────────────
@@ -244,10 +254,12 @@ def read_day(date: str, index: str, root: Path):
 
 # ── writer ──────────────────────────────────────────────────────────────────
 class TickStore:
-    def __init__(self, root: Path, contract_info, start=True, packer=None):
+    def __init__(self, root: Path, contract_info, start=True, packer=None, pack_window=PACK_WINDOW):
         """contract_info(key) -> (symbol, kind, expiry, strike). packer(path) packs one journal
-        (default: a separate below-normal-priority process; tests pass `pack` to run in-process)."""
+        (default: a separate below-normal-priority process; tests pass `pack` to run in-process).
+        pack_window: automatic packing (the loop, and stop()) only inside this IST window; None = any time."""
         self.root = Path(root)
+        self.pack_window = pack_window
         self.info = contract_info
         self.packer = packer or pack_in_subprocess
         self.q = collections.deque()
@@ -365,7 +377,8 @@ class TickStore:
                 self.flush()
             except Exception:
                 log.exception("tick flush")
-            if time.time() - last_c > 20 and not getattr(self, "_packing", False):
+            if (time.time() - last_c > 20 and not getattr(self, "_packing", False)
+                    and in_pack_window(window=self.pack_window)):
                 last_c = time.time()                      # packing waits on a subprocess: own thread
                 self._packing = True
                 threading.Thread(target=self._safe_compact, daemon=True, name="TickPack").start()
@@ -383,7 +396,8 @@ class TickStore:
         self.flush()
         while getattr(self, "_packing", False):
             time.sleep(0.5)
-        self.compact_due(all_=True)
+        if in_pack_window(window=self.pack_window):   # a daytime restart leaves the journals for tonight
+            self.compact_due(all_=True)
 
 
 BELOW_NORMAL = 0x00004000
@@ -401,5 +415,18 @@ def pack_in_subprocess(p: Path):
     return Path(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
 
 
-if __name__ == "__main__":                                # packer process: pack one journal, print the result
-    print(pack(Path(sys.argv[1])))
+def pack_due(root: Path) -> dict:
+    """Nightly batch (task TickNightPack, 00:30 IST): pack every finished journal under `root`. For the NSE
+    recorder, which only runs 09:00-15:40 and so is never up at night. Not for a root whose recorder runs
+    24/7 (BTC packs its own in PACK_WINDOW) - two packers on one root could take the same journal."""
+    s = TickStore(Path(root), contract_info=None, start=False, pack_window=None)
+    s.compact_due()
+    return dict(s.stats)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--pack-due":   # nightly batch: python -m ...store --pack-due ROOT
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+        print(pack_due(Path(sys.argv[2])))
+    else:                                                  # packer process: pack one journal, print the result
+        print(pack(Path(sys.argv[1])))

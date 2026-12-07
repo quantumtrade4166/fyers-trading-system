@@ -37,6 +37,7 @@ INST = InstrumentStore()
 HIST = HistoryService(INST)
 STORE = Store()
 FNO = FnoManager(INST, HIST.kite)
+FNO.eod = HIST.eod                       # one set of NSE end-of-day files
 HUB: LiveHub | None = None
 ALERTS: AlertEngine | None = None
 FLUSH_S = 0.25
@@ -105,6 +106,7 @@ async def lifespan(app):
     global HUB
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, INST.master)          # warm the instrument lists
+    loop.run_in_executor(None, HIST.eod.prewarm)           # recent NSE daily files (offline daily charts)
     HUB = LiveHub(tick_size=lambda tok: (INST.get(tok).tick if INST.get(tok) else 0.05))
     global ALERTS
 

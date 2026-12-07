@@ -234,7 +234,7 @@ export class ChartPane {
       this.note = r.note || '';
       this.complete = r.complete;
       this._reindex();
-      this._applyPending((r.source.startsWith('local') || r.source === 'kite-cache') ? 0 : r.as_of || 0);
+      this._applyPending((r.source.startsWith('local') || r.source === 'kite-cache' || r.source === 'nse-eod') ? 0 : r.as_of || 0);
       this._hideMsg();
       if (!this.bars.length) this._showMsg(r.note || 'No data for this symbol and timeframe.');
       this._renderAll(true);
@@ -427,7 +427,7 @@ export class ChartPane {
   }
 
   _updateBadge() {
-    const src = { kite: 'Kite', 'local-archive': 'Offline archive', 'local-daily': 'Offline daily (bhavcopy)', 'kite-cache': 'Saved Kite data', 'live-ticks': 'Live ticks', error: 'Error' }[this.source] || '';
+    const src = { kite: 'Kite', 'local-archive': 'Offline archive', 'local-daily': 'Offline daily (bhavcopy)', 'kite-cache': 'Saved Kite data', 'nse-eod': 'NSE end-of-day', 'live-ticks': 'Live ticks', error: 'Error' }[this.source] || '';
     this.badge.className = `pane-badge src-${this.source}`;
     this.badge.textContent = src;
     this.badge.title = this.note || '';

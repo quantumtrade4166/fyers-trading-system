@@ -478,6 +478,7 @@ input:focus, select:focus { border-color: var(--accent); }
 
 /* ── Phase 7: alerts ─────────────────────────────────────────────────────── */
 .pane-badge.src-kite-cache,
+.pane-badge.src-nse-eod,
 .pane-badge.src-local-daily { color: var(--warn); border-color: rgba(247, 166, 0, 0.5); }
 .al-page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .al-head .al-add { display: inline-flex; align-items: center; gap: 2px; }

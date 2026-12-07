@@ -24,8 +24,8 @@ from live_trading_options.mcx_terminal import config as C
 ENGINE = os.getenv("CEPE_URL", "http://127.0.0.1:47690")
 BOOK = re.compile(r"^(NIFTY|SENSEX)_SYN2?(_LIVE)?$")       # _SYN = Synthetic (V1), _SYN2 = Premium (V2)
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-GET_BOOK = {"history", "positions", "trades", "events", "live", "pnl", "chain"}
-POST_BOOK = {"control", "params", "auto", "reset", "order"}
+GET_BOOK = {"history", "positions", "trades", "events", "live", "pnl", "chain", "hedge"}
+POST_BOOK = {"control", "params", "auto", "reset", "order", "hedge"}      # hedge = owner 7-Dec timed hedge buys
 
 
 def _fetch(method, path, qs, body):
@@ -158,9 +158,9 @@ def register(app, owner_users):
                 doc = json.loads(body or b"{}")
             except ValueError:
                 return _bad("bad JSON")
-            if parts[0] == "live":
-                if user not in owner_users():
-                    return _bad(f"{user} may not arm LIVE", 403)
+            if parts[0] == "live" or (parts[0] == "hedge" and parts[1].upper().endswith("_LIVE")):
+                if user not in owner_users():           # live hedges are real orders: owner only
+                    return _bad(f"{user} may not {'arm LIVE' if parts[0] == 'live' else 'change LIVE hedges'}", 403)
                 doc["by"] = str(user)[:40]
                 body = json.dumps(doc).encode()
             try:

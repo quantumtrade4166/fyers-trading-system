@@ -73,7 +73,18 @@ def test_cache_absent_uses_archive_message(tmp_path, monkeypatch):
         hs.bars(222, "5", count=10)
         assert False, "should raise"
     except H.NoData as e:
-        assert "Kite unavailable" in str(e)
+        assert "needs Kite" in str(e) and "pick 1D" in str(e)        # pane offers a "Show 1D" button
+
+
+def test_eod_only_daily(tmp_path, monkeypatch):
+    monkeypatch.setattr(H, "CACHE", tmp_path)
+    hs = H.HistoryService(INST, kite=_Kite(), local=_Local(has=False))
+    day = calendar.timegm(dt.date(2026, 12, 4).timetuple())
+    rows = pd.DataFrame([[day - 86400, 1, 2, 0.5, 1.5, 5, 0], [day, 1.5, 3, 1, 2.5, 7, 0]], columns=H.COLS)
+    hs.eod = SimpleNamespace(daily_after=lambda kind, sym, last: rows)
+    out = hs.bars(333, "D", count=10)
+    assert out["source"] == "nse-eod" and [b[4] for b in out["bars"]] == [1.5, 2.5]
+    assert "NSE end-of-day files only" in out["note"] and "04-Dec-2026" in out["note"]
 
 
 def test_paced_kite_calls(monkeypatch):

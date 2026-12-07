@@ -5,9 +5,13 @@ charts_terminal/eod.py — NSE's official end-of-day files, used when Kite is no
 Source: NSE archives (public, one zip per trading day):
   F&O   content/fo/BhavCopy_NSE_FO_0_0_0_<YYYYMMDD>_F_0000.csv.zip   every NSE future and option
   Cash  content/cm/BhavCopy_NSE_CM_0_0_0_<YYYYMMDD>_F_0000.csv.zip   every NSE equity
+  Index content/indices/ind_close_all_<DDMMYYYY>.csv                   every NSE index (daily OHLC)
 Both carry the day's open/high/low/close, previous close, volume and (F&O) open interest.
 They are turned into Kite-shaped quote dicts so the chain and the F&O board render them exactly like
 Kite quotes, but the answer is labelled "NSE end-of-day close <date>" — never passed off as live.
+
+The daily charts also use the cash + index files to add the days the offline archives do not have yet
+(daily_after), so an offline daily chart always reaches the last trading day.
 
 Units match Kite: OI in shares (as NSE gives it); F&O volume = contracts × lot (NSE gives contracts).
 BSE contracts (SENSEX, BANKEX) are not in these files.
@@ -30,6 +34,15 @@ log = logging.getLogger("charts.eod")
 
 DIR = DATA / "eod"
 URL = "https://nsearchives.nseindia.com/content/{seg}/BhavCopy_NSE_{SEG}_0_0_0_{d:%Y%m%d}_F_0000.csv.zip"
+IND_URL = "https://nsearchives.nseindia.com/content/indices/ind_close_all_{d:%d%m%Y}.csv"
+TOPUP_MAX_DAYS = 130                # daily top-up looks back at most this far (older gaps stay gaps)
+KEEP = {"fo": 5, "cm": 160, "ind": 160}
+# Kite index names that differ from NSE's index file (anything else matches by upper-case name)
+IND_ALIAS = {"NIFTY FIN SERVICE": "NIFTY FINANCIAL SERVICES", "NIFTY MID SELECT": "NIFTY MIDCAP SELECT",
+             "NIFTY SMLCAP 100": "NIFTY SMALLCAP 100", "NIFTY SMLCAP 50": "NIFTY SMALLCAP 50",
+             "NIFTY SMLCAP 250": "NIFTY SMALLCAP 250", "NIFTY MIDCAP 150": "NIFTY MIDCAP 150",
+             "NIFTY PVT BANK": "NIFTY PRIVATE BANK", "NIFTY CONSR DURBL": "NIFTY CONSUMER DURABLES",
+             "NIFTY OIL AND GAS": "NIFTY OIL & GAS", "NIFTY HEALTHCARE": "NIFTY HEALTHCARE INDEX"}
 LOOKBACK_DAYS = 10                  # longest run of closed days to look past (Diwali + weekend)
 MISS_RETRY_S = 1800                 # a day NSE has not published yet is asked again after 30 min
 NUM = ["OpnPric", "HghPric", "LwPric", "ClsPric", "LastPric", "PrvsClsgPric", "UndrlygPric",
@@ -77,7 +90,8 @@ class EodFiles:
 
     @staticmethod
     def _download(seg: str, d: dt.date) -> bytes | None:
-        req = urllib.request.Request(URL.format(seg=seg, SEG=seg.upper(), d=d),
+        url = IND_URL.format(d=d) if seg == "ind" else URL.format(seg=seg, SEG=seg.upper(), d=d)
+        req = urllib.request.Request(url,
                                      headers={"User-Agent": "Mozilla/5.0", "Accept": "*/*"})
         try:
             with urllib.request.urlopen(req, timeout=25) as r:
@@ -91,22 +105,23 @@ class EodFiles:
         key = (seg, d)
         if key in self._mem:
             return self._mem[key]
-        f = DIR / f"{seg}_{d:%Y%m%d}.csv.zip"
+        f = DIR / f"{seg}_{d:%Y%m%d}.csv{'' if seg == 'ind' else '.zip'}"
         if f.exists():
             df = parse(f.read_bytes())
         else:
-            if key in self._miss and time.monotonic() - self._miss[key] < MISS_RETRY_S:
+            if key in self._miss and (self._miss[key] is None or time.monotonic() - self._miss[key] < MISS_RETRY_S):
                 return None
             raw = self._fetch(seg, d)
-            if not raw:
-                self._miss[key] = time.monotonic()
+            if not raw:                                       # a past day NSE never published = holiday
+                self._miss[key] = None if d < ist_now().date() - dt.timedelta(days=3) else time.monotonic()
                 return None
             df = parse(raw)
             f.write_bytes(raw)
-            for old in sorted(DIR.glob(f"{seg}_*.csv.zip"))[:-5]:
+            for old in sorted(DIR.glob(f"{seg}_*.csv*"))[:-KEEP.get(seg, 5)]:
                 old.unlink(missing_ok=True)
-        self._mem = {k: v for k, v in self._mem.items() if k[0] != seg}
-        self._mem[key] = df
+        if seg == "fo":                                        # big: keep only the newest in memory
+            self._mem = {k: v for k, v in self._mem.items() if k[0] != seg}
+            self._mem[key] = df
         return df
 
     def latest(self, seg: str) -> tuple[dt.date, pd.DataFrame] | None:
@@ -157,6 +172,61 @@ class EodFiles:
         d, df = got
         fut = df[df["FinInstrmTp"].isin(["STF", "IDF"])]
         return d, {(r["TckrSymb"], r["XpryDt"]): kite_quote(r, True) for _, r in fut.iterrows()}
+
+
+    # ── daily candles for the offline charts ──────────────────────────────────
+    def _bars_of_day(self, seg: str, d: dt.date) -> dict | None:
+        key = ("bars", seg, d)
+        if key in self._mem:
+            return self._mem[key]
+        df = self._day(seg, d)
+        if df is None:
+            return None
+        out = {}
+        if seg == "cm":
+            for r in df[df["SctySrs"].isin(["EQ", "BE"])].itertuples(index=False):
+                out[r.TckrSymb] = (r.OpnPric, r.HghPric, r.LwPric, r.ClsPric, r.TtlTradgVol)
+        else:
+            num = lambda v: pd.to_numeric(df[v], errors="coerce")
+            o, h, l, c = num("Open Index Value"), num("High Index Value"), num("Low Index Value"), num("Closing Index Value")
+            for i, n in enumerate(df["Index Name"]):
+                out[str(n).strip().upper()] = (o.iloc[i], h.iloc[i], l.iloc[i], c.iloc[i], 0)
+        self._mem[key] = out
+        return out
+
+    def daily_after(self, kind: str, symbol: str, last: dt.date) -> pd.DataFrame:
+        """Daily candles [t,o,h,l,c,v,oi] for NSE trading days after `last` (EQ from the cash file, INDEX from
+        the index file). Chart time = the date at 00:00 (as the other daily sources). Empty when none."""
+        seg = "cm" if kind == "EQ" else "ind" if kind == "INDEX" else None
+        if seg is None:
+            return pd.DataFrame(columns=["t", "o", "h", "l", "c", "v", "oi"])
+        name = symbol.upper() if seg == "cm" else IND_ALIAS.get(symbol.upper(), symbol.upper())
+        today = ist_now().date()
+        d = max(last + dt.timedelta(days=1), today - dt.timedelta(days=TOPUP_MAX_DAYS))
+        rows = []
+        with self._lock:
+            while d <= today:
+                if d.weekday() < 5:
+                    try:
+                        day = self._bars_of_day(seg, d)
+                    except Exception as e:
+                        log.warning("NSE %s file %s: %s", seg, d, e)
+                        day = None
+                    r = day.get(name) if day else None
+                    if r and all(pd.notna(x) and x > 0 for x in r[:4]):
+                        t = int(dt.datetime(d.year, d.month, d.day, tzinfo=dt.timezone.utc).timestamp())
+                        rows.append([t, float(r[0]), float(r[1]), float(r[2]), float(r[3]),
+                                     int(r[4]) if pd.notna(r[4]) else 0, 0])
+                d += dt.timedelta(days=1)
+        return pd.DataFrame(rows, columns=["t", "o", "h", "l", "c", "v", "oi"])
+
+    def prewarm(self):
+        """Fetch the recent cash + index files once (background thread at start-up)."""
+        try:
+            self.daily_after("EQ", "RELIANCE", ist_now().date() - dt.timedelta(days=TOPUP_MAX_DAYS))
+            self.daily_after("INDEX", "NIFTY 50", ist_now().date() - dt.timedelta(days=TOPUP_MAX_DAYS))
+        except Exception as e:
+            log.warning("eod prewarm: %s", e)
 
 
 def label(d: dt.date) -> str:

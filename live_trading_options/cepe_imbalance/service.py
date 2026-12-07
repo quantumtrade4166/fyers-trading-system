@@ -548,6 +548,39 @@ def order(name: str, body: dict = Body(...)):
         return _bad(f"bad order: {e}")
 
 
+@app.get("/hedge/{name}")
+def hedge_view(name: str):
+    """Owner 7-Dec: timed hedge buys (Synthetic / Premium books) - settings, today's hedges, the strikes it would buy."""
+    nm = _name(name)
+    h = getattr(E.runners.get(nm), "hedge", None) if nm else None
+    if h is None:
+        return _bad("no hedges on this book", 404)
+    return h.view()
+
+
+@app.post("/hedge/{name}")
+def hedge_post(name: str, body: dict = Body(...)):
+    """{"action": "save", "on", "price", "lots", "time", "ce", "pe"} (held hedges follow the lots / sides at once)
+    | {"action": "deploy"} (buy, or move held hedges to the strikes closest to the price) | {"action": "exit"} | {"action": "clear"}"""
+    nm = _name(name)
+    h = getattr(E.runners.get(nm), "hedge", None) if nm else None
+    if h is None:
+        return _bad("no hedges on this book", 404)
+    a = str(body.get("action", ""))
+    if a == "save":
+        try:
+            return h.save(body)
+        except (TypeError, ValueError) as e:
+            return _bad(f"bad hedge setting: {e}")
+    if a == "deploy":
+        return h.deploy(how="now")
+    if a == "exit":
+        return h.exit()
+    if a == "clear":
+        return h.clear()
+    return _bad(f"unknown action {a!r}")
+
+
 @app.get("/live/{name}")
 def live_view(name: str):
     nm = _name(name)

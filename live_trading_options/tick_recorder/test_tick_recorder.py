@@ -123,3 +123,39 @@ def test_pack_in_separate_process_and_many_contracts(tmp_path):
     assert _files(tmp_path) == ["SENSEX_1015.tcol"]
     rows = store.read_day("2026-11-13", "SENSEX", tmp_path)[1]
     assert [(round(r[0] * 1000), r[1], r[2]) for r in rows] == want
+
+
+def test_packing_only_at_night():
+    """Owner 7-Dec-2026: the automatic packing never runs while NSE / MCX are open (00:30-08:30 IST only)."""
+    at = lambda hhmm: dt.datetime.fromisoformat(f"2026-12-08T{hhmm}:00+05:30").timestamp()
+    assert not store.in_pack_window(at("09:15")) and not store.in_pack_window(at("15:35"))
+    assert not store.in_pack_window(at("23:50")) and not store.in_pack_window(at("00:29"))
+    assert store.in_pack_window(at("00:30")) and store.in_pack_window(at("08:29"))
+    assert not store.in_pack_window(at("08:30"))
+    assert store.in_pack_window(at("12:00"), window=None)                  # no window = any time (tests)
+
+
+def test_daytime_stop_keeps_journal_for_tonight(tmp_path, monkeypatch):
+    s = store.TickStore(tmp_path, info, start=False, packer=store.pack)
+    s.add("NIFTY", tk("nse_fo|1", T, 101.5, 101.45, 101.55, 75, oi=1000))
+    monkeypatch.setattr(store, "in_pack_window", lambda now=None, window=None: False)
+    s.stop()                                                               # restart at 10:20: nothing packed
+    assert _files(tmp_path) == ["NIFTY_1015.trec.tmp"]
+    assert len(store.read_day("2026-11-13", "NIFTY", tmp_path)[1]) == 1     # still readable from the journal
+    monkeypatch.setattr(store, "in_pack_window", lambda now=None, window=None: True)
+    s2 = store.TickStore(tmp_path, info, start=False, packer=store.pack)
+    s2.stop()                                                              # at night: packed
+    assert _files(tmp_path) == ["NIFTY_1015.tcol"]
+    assert len(store.read_day("2026-11-13", "NIFTY", tmp_path)[1]) == 1
+
+
+def test_nightly_pack_due_batch(tmp_path):
+    """The NSE recorder is down at night: task TickNightPack runs pack_due() on its folder at 00:30."""
+    s = store.TickStore(tmp_path, info, start=False, packer=store.pack, pack_window=("00:30", "00:31"))
+    s.add("NIFTY", tk("nse_fo|1", T, 101.5, 101.45, 101.55, 75, oi=1000))
+    s.flush()
+    assert _files(tmp_path) == ["NIFTY_1015.trec.tmp"]
+    st = store.pack_due(tmp_path)                                          # real subprocess packer, like the task
+    assert st["packed"] == 1 and not st["pack_errors"]
+    assert _files(tmp_path) == ["NIFTY_1015.tcol"]
+    assert len(store.read_day("2026-11-13", "NIFTY", tmp_path)[1]) == 1
