@@ -709,9 +709,12 @@ $('hSave').onclick = async () => {
   $('hTime').classList.remove('bad'); $('hTime').value = hhmmss($('hTime').value);
   const b = {action: 'save', price: +$('hPx').value, lots: +$('hLots').value, time: $('hTime').value, on: $('hOn').value === '1', ce: $('hCe').checked, pe: $('hPe').checked};
   const o = HG && HG.settings;
-  if (HG && HG.held && o && (b.lots !== o.lots || b.ce !== o.ce || b.pe !== o.pe) && !confirm(`Hedges are held: they change NOW${MODE === 'live' ? ' with REAL orders' : ''}.\n` +
-      `Lots ${o.lots} → ${b.lots}${b.ce !== o.ce ? `, CE ${b.ce ? 'on' : 'OFF (sold)'}` : ''}${b.pe !== o.pe ? `, PE ${b.pe ? 'on' : 'OFF (sold)'}` : ''}.\n` +
-      `${b.lots < o.lots ? 'The extra lots are SOLD.' : b.lots > o.lots ? 'More lots of the same strikes are BOUGHT.' : ''} Continue?`)) return;
+  const hl = HG ? (HG.legs || []).filter(x => x.units) : [];         // 8-Dec: compare with what is really HELD
+  const heldLots = hl.length ? Math.max(...hl.map(x => x.lots || 0)) : (o && o.lots);
+  if (HG && HG.held && o && (b.lots !== o.lots || b.ce !== o.ce || b.pe !== o.pe || hl.some(x => x.lots !== b.lots || !(x.kind === 'CE' ? b.ce : b.pe)))
+      && !confirm(`Hedges are held: they change NOW${MODE === 'live' ? ' with REAL orders' : ''}.\n` +
+      `Held ${hl.map(x => `${x.kind} ${x.strike} × ${x.lots}`).join(', ')} → ${b.lots} lot(s)${b.ce !== o.ce ? `, CE ${b.ce ? 'on' : 'OFF (sold)'}` : ''}${b.pe !== o.pe ? `, PE ${b.pe ? 'on' : 'OFF (sold)'}` : ''}.\n` +
+      `${b.lots < heldLots ? 'The extra lots are SOLD.' : b.lots > heldLots ? 'More lots of the same strikes are BOUGHT.' : ''} Continue?`)) return;
   if (MODE === 'live' && b.on && !(HG && HG.held) && !confirm(`LIVE hedges for ${BOOK()}: every trading day at ${b.time} BUY ${b.lots} lot(s) of the ${[b.ce && 'CE', b.pe && 'PE'].filter(Boolean).join(' + ')} strike closest to ₹${b.price} with REAL orders on Kotak P (only while the book is ARMED).
 Fewer lots on Save sell the extra; Exit hedges sells them all. Save?`)) return;
   const j = await api(`/hedge/${BOOK()}`, b);

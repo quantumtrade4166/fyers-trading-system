@@ -1,5 +1,8 @@
 """
-charts_terminal/server.py — the Charts Terminal web service (read-only; never places orders).
+charts_terminal/server.py — the Charts Terminal web service.
+
+Orders: the basket fills PAPER trades itself (orders.py) and sends LIVE baskets to the NSE desk, which
+places them on Kotak P only while its owner has armed LIVE. This service never talks to a broker's order API.
 
 Run:  .venv\\Scripts\\python.exe -m charts_terminal.server           (http://127.0.0.1:47710)
 """
@@ -14,7 +17,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import aggregate as A
@@ -25,7 +28,8 @@ from .alerts import AlertEngine
 from .fno import FnoManager
 from .instruments import InstrumentStore, search
 from .live import LiveHub
-from .store import Store
+from .orders import DeskBridge, MarginCalc, PaperBook, Pricer, legs_in
+from .store import SERVER_ONLY, Store
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -38,6 +42,10 @@ HIST = HistoryService(INST)
 STORE = Store()
 FNO = FnoManager(INST, HIST.kite)
 FNO.eod = HIST.eod                       # one set of NSE end-of-day files
+PRICER = Pricer(INST, lambda: HUB, FNO)
+PAPER = PaperBook(STORE, INST, PRICER)
+DESK = DeskBridge(INST)
+MARGIN = MarginCalc(FNO)
 HUB: LiveHub | None = None
 ALERTS: AlertEngine | None = None
 FLUSH_S = 0.25
@@ -308,6 +316,8 @@ def store_get(kind: str, key: str, request: Request):
 
 @app.put("/api/store/{kind}/{key:path}")
 async def store_put(kind: str, key: str, request: Request):
+    if kind in SERVER_ONLY:
+        return _err(ValueError("read-only"), 403)
     try:
         body = await request.json()
         return {"ok": True, "updated": STORE.put(user_of(request), kind, key, body)}
@@ -317,10 +327,83 @@ async def store_put(kind: str, key: str, request: Request):
 
 @app.delete("/api/store/{kind}/{key:path}")
 def store_delete(kind: str, key: str, request: Request):
+    if kind in SERVER_ONLY:
+        return _err(ValueError("read-only"), 403)
     try:
         return {"ok": STORE.delete(user_of(request), kind, key)}
     except ValueError as e:
         return _err(e)
+
+
+# ── basket / positions ────────────────────────────────────────────────────────
+
+@app.post("/api/basket/deploy")
+async def basket_deploy(request: Request):
+    """{mode: paper|live, legs: [{token, side B/S, lots}], confirm}. LIVE needs confirm == "LIVE"."""
+    b = await request.json()
+    user, mode = user_of(request), str(b.get("mode", "")).lower()
+    if mode == "paper":
+        return await asyncio.get_running_loop().run_in_executor(None, PAPER.deploy, user, b.get("legs"))
+    if mode == "live":
+        if str(b.get("confirm", "")).strip().upper() != "LIVE":
+            return {"ok": False, "msg": "LIVE needs the confirmation"}
+        return await DESK.deploy(user, b.get("legs"))
+    return _err(ValueError("mode must be paper or live"))
+
+
+@app.post("/api/basket/analyse")
+async def basket_analyse(request: Request):
+    """For the basket's payoff graph and margin: underlying spot, Kite basket margin, Kotak P free margin."""
+    b = await request.json()
+    ok, err = legs_in(INST, b.get("legs"))
+    if err:
+        return {"ok": False, "msg": err}
+    loop = asyncio.get_running_loop()
+    unders = {}
+    for l in ok:
+        u = INST.underlying_of(l["inst"])
+        if u is not None:
+            unders[l["inst"].root] = u
+    px = await loop.run_in_executor(None, PRICER.prices, [u.token for u in unders.values()])
+    spots = {}
+    for root, u in unders.items():
+        p = px.get(u.token)
+        if p is None and FNO.eod is not None:                   # index: NSE's F&O file carries the spot close
+            got = await loop.run_in_executor(None, FNO.eod.fo_quotes, root)
+            if got and got.get("spot"):
+                from .eod import label
+                p = {"price": got["spot"], "src": label(got["date"])}
+        spots[root] = {"token": u.token, "symbol": u.symbol, **(p or {"price": None, "src": "no price"})}
+    margin = await loop.run_in_executor(None, MARGIN.basket, ok)
+    funds = await DESK.funds() if b.get("funds") else None
+    return {"ok": True, "spots": spots, "margin": margin, "funds": funds}
+
+
+@app.get("/api/positions")
+async def positions(request: Request, book: str = "paper"):
+    if book == "live":
+        return await DESK.view()
+    return await asyncio.get_running_loop().run_in_executor(None, PAPER.view, user_of(request))
+
+
+@app.get("/api/prices")
+async def prices(tokens: str):
+    """Latest price per token with its source (live tick / Kite quote / NSE close) — what paper fills use."""
+    toks = [int(x) for x in tokens.split(",") if x.strip().isdigit()][:100]
+    return {"prices": await asyncio.get_running_loop().run_in_executor(None, PRICER.prices, toks)}
+
+
+@app.post("/api/paper/exit")
+async def paper_exit(request: Request):
+    b = await request.json()
+    tok = b.get("token")
+    return await asyncio.get_running_loop().run_in_executor(
+        None, PAPER.exit, user_of(request), int(tok) if tok not in (None, "") else None)
+
+
+@app.post("/api/paper/clear")
+def paper_clear(request: Request):
+    return PAPER.clear_closed(user_of(request))
 
 
 # ── alerts ────────────────────────────────────────────────────────────────────
@@ -418,15 +501,37 @@ async def ws_endpoint(ws: WebSocket):
 
 # ── static ────────────────────────────────────────────────────────────────────
 
+def _static_version() -> str:
+    """One tag for the whole static folder (path, size, mtime), taken at start-up: every deploy restarts the
+    server, so every deploy gets new URLs. Cloudflare rewrites Cache-Control on .js/.css to max-age=14400, so
+    an unversioned URL kept old code in browsers for up to 4 hours (7-Dec: basket without its payoff graph)."""
+    import hashlib
+    h = hashlib.sha1()
+    for f in sorted(STATIC.rglob("*")):
+        if f.is_file():
+            st = f.stat()
+            h.update(f"{f.relative_to(STATIC)}|{st.st_size}|{st.st_mtime_ns}".encode())
+    return h.hexdigest()[:10]
+
+
+STATIC_VER = _static_version()
+
+
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    """index.html with every /static/ URL under /static/v/<version>/ — relative module imports inherit it."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8").replace('"/static/', f'"/static/v/{STATIC_VER}/')
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
 class _NoCacheStatic(StaticFiles):
     async def get_response(self, path, scope):
+        parts = path.replace("\\", "/").split("/")
+        versioned = len(parts) > 2 and parts[0] == "v"
+        if versioned:
+            path = "/".join(parts[2:])                 # /static/v/<any version>/js/app.js -> js/app.js
         r = await super().get_response(path, scope)
-        r.headers["Cache-Control"] = "no-cache"
+        r.headers["Cache-Control"] = "public, max-age=31536000, immutable" if versioned and r.status_code == 200 else "no-cache"
         return r
 
 

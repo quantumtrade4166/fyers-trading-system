@@ -25,6 +25,26 @@ def _extra_orders(trades):
         by[t["symbol"]] = by.get(t["symbol"], 0) + 1
     return sum(max(0, n - 2) for n in by.values())
 RS.charges = lambda trades, lot, date: _orig(trades, lot, date) - 20.0 * _extra_orders(trades)
+# owner 8-Dec: BACKTEST-ONLY trail - once MTM reaches "_trail_arm" (at/after "_trail_from"), exit all if MTM <= "_trail_floor"
+TA, TF, TFROM = params.pop("_trail_arm", 0), params.pop("_trail_floor", 0), params.pop("_trail_from", "09:16:00")
+if TA:
+    import datetime as _dt
+    from live_trading_options.cepe_imbalance import strategy as _S
+    _IST = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
+    _orig_me = _S.CePeImbalance.money_exit
+    def _me(self, ctx):
+        m = float(ctx.book.mtm()["total"])
+        if ctx.now.astimezone(_IST).strftime("%H:%M:%S") >= TFROM and m >= TA:
+            ctx.state["trail_armed"] = True
+        if ctx.state.get("trail_armed") and m <= TF:
+            why = f"trail: MTM {m:,.0f} <= {TF:,.0f} after reaching {TA:,.0f}"
+            ctx.book.exit_all(why)
+            ctx.state["phase"] = "stopped"
+            ctx.log("profit_exit", why=why, mtm=ctx.book.mtm()["total"], exits=0)
+            ctx.save()
+            return True
+        return _orig_me(self, ctx)
+    _S.CePeImbalance.money_exit = _me
 out = []
 # owner 7-Dec: stop / target as a % of MARGIN USED. "_stop_pct" / "_target_pct" (e.g. 0.5) -> rupees per day from an
 # estimated margin: each CE+PE lot pair ~= "_margin_frac" (default 10%) of the index notional (index x lot size).

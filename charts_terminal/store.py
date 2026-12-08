@@ -14,7 +14,9 @@ import time
 
 from .config import DB_PATH
 
-KINDS = {"workspace", "watchlist", "drawings", "indtemplate", "settings", "alert", "alertlog", "prefs"}
+KINDS = {"workspace", "watchlist", "drawings", "indtemplate", "settings", "alert", "alertlog", "prefs", "basket",
+         "paperbook"}
+SERVER_ONLY = {"paperbook"}         # written by the server only (the paper book), never by a page
 
 
 class Store:

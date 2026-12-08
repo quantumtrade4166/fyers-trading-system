@@ -50,4 +50,6 @@ export const DRAW_ICONS = {
   tree: s('<path d="M6 7h16M10 14h12M10 21h12M6 7v14h4M6 14h4"/>'),
   undo: s('<path d="M10 9l-4 4 4 4M6 13h11a5 5 0 0 1 0 10h-3"/>'),
   redo: s('<path d="M18 9l4 4-4 4M22 13H11a5 5 0 0 0 0 10h3"/>'),
+  pen: s('<path d="M8 19l1-4 9-9 3 3-9 9z"/><path d="M16 8l3 3"/>'),
+  bucket: s('<path d="M7 12l6-6 7 7-6 6z"/><path d="M7 12h13"/><path d="M22 16c0 1.5-1 2.5-1 3.3a1 1 0 0 0 2 0c0-.8-1-1.8-1-3.3z"/>'),
 };

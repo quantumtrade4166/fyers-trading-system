@@ -23,7 +23,7 @@ export const api = {
   get: (u, t) => req('GET', u, undefined, t),
   put: (u, b) => req('PUT', u, b),
   del: (u) => req('DELETE', u),
-  req: (m, u, b) => req(m, u, b),
+  req: (m, u, b, t) => req(m, u, b, t),
 
   search: (q, kinds = '', limit = 60) =>
     req('GET', `/api/search?q=${encodeURIComponent(q)}&limit=${limit}&kinds=${kinds}`),
@@ -41,6 +41,14 @@ export const api = {
   quote: (tokens) => req('GET', `/api/quote?tokens=${tokens.join(',')}`),
   vap: (token) => req('GET', `/api/vap/${token}`),
   status: () => req('GET', '/api/status'),
+
+  // basket / positions (paper fills here; LIVE goes to the NSE desk, only while its owner has armed it)
+  prices: (tokens) => req('GET', `/api/prices?tokens=${tokens.join(',')}`),
+  deploy: (mode, legs, confirm = '') => req('POST', '/api/basket/deploy', { mode, legs, confirm }, 120000),
+  analyse: (legs, funds = false) => req('POST', '/api/basket/analyse', { legs, funds }, 60000),
+  positions: (book) => req('GET', `/api/positions?book=${book}`),
+  paperExit: (token = null) => req('POST', '/api/paper/exit', { token }),
+  paperClear: () => req('POST', '/api/paper/clear', {}),
 
   // per-user documents (workspaces, watchlists, drawings, templates, settings, alerts)
   list: (kind, body = 0) => req('GET', `/api/store/${kind}?body=${body}`),

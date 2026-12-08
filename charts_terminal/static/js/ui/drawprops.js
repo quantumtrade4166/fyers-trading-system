@@ -8,13 +8,16 @@ export const PALETTE = ['#ffffff', '#d1d4dc', '#9598a1', '#787b86', '#5d606b', '
   '#f23645', '#ff9800', '#ffeb3b', '#4caf50', '#089981', '#00bcd4', '#2962ff', '#673ab7', '#9c27b0', '#e91e63',
   '#f7525f', '#ffb74d', '#fff176', '#81c784', '#42bda8', '#4dd0e1', '#5b9cf6', '#9575cd', '#ba68c8', '#f06292'];
 const FILL_TOOLS = new Set(['rect', 'circle', 'channel', 'regression', 'fib', 'fibext', 'pitchfork', 'schiff', 'mschiff', 'long', 'short', 'pricerange', 'daterange', 'dprange']);
+// shapes whose border and background colours are separate (style.color = border, style.fill = background)
+const BG_TOOLS = new Set(['rect', 'circle', 'channel', 'regression', 'pitchfork', 'schiff', 'mschiff']);
 const EXT_TOOLS = new Set(['trend', 'ray', 'extended', 'arrow', 'channel', 'fib', 'fibext']);
 const LEVEL_TOOLS = new Set(['fib', 'fibext', 'fibchannel']);
 
 /** Colour + opacity picker popup. */
-export function colorPicker(anchor, { color, opacity = null, onChange }) {
+export function colorPicker(anchor, { color, opacity = null, onChange, title = '' }) {
   document.querySelectorAll('.cp-pop').forEach((x) => x._close?.());
   const m = el('div', 'cp-pop pop-menu');
+  if (title) m.append(el('div', 'pm-head', title));
   const grid = el('div', 'cp-grid');
   for (const c of PALETTE) {
     const s = el('button', `cp-sw${c.toLowerCase() === (color || '').toLowerCase() ? ' on' : ''}`);
@@ -64,12 +67,34 @@ export class StyleBar {
     grip.title = 'Drag to move';
     grip.onpointerdown = (e) => this.startMove(e);
     this.root.append(grip);
+    const sep = BG_TOOLS.has(d.type);
     const sw = el('button', 'sb-btn sb-color');
-    sw.innerHTML = `<span class="sb-swatch" style="background:${esc(st.color)}"></span>`;
-    sw.title = 'Colour';
-    sw.onclick = () => colorPicker(sw, { color: st.color, opacity: FILL_TOOLS.has(d.type) ? (st.fillOpacity ?? 0.15) : null,
-      onChange: (p) => { L.mutate(d.id, (x) => Object.assign(x.style, p)); sw.firstChild.style.background = st.color; } });
+    sw.innerHTML = sep ? `${DRAW_ICONS.pen || ''}<span class="sb-bar" style="background:${esc(st.color)}"></span>`
+      : `<span class="sb-swatch" style="background:${esc(st.color)}"></span>`;
+    sw.title = sep ? 'Border colour' : 'Colour';
+    const paint = () => { sw.querySelector('span').style.background = st.color; };
+    sw.onclick = () => colorPicker(sw, { color: st.color, title: sep ? 'Border' : '',
+      opacity: !sep && FILL_TOOLS.has(d.type) ? (st.fillOpacity ?? 0.15) : null,
+      onChange: (p) => {
+        L.mutate(d.id, (x) => {
+          if (sep && p.color && !x.style.fill) x.style.fill = x.style.color;   // the background keeps its colour
+          Object.assign(x.style, p);
+        });
+        paint();
+      } });
     if (d.type !== 'fixedvp') this.root.append(sw);
+    if (sep) {
+      const bg = el('button', 'sb-btn sb-color sb-bg');
+      bg.innerHTML = `${DRAW_ICONS.bucket || ''}<span class="sb-bar" style="background:${esc(st.fill || st.color)};opacity:${Math.max(0.25, st.fillOpacity ?? 0.15)}"></span>`;
+      bg.title = 'Background colour and opacity';
+      bg.onclick = () => colorPicker(bg, { color: st.fill || st.color, opacity: st.fillOpacity ?? 0.15, title: 'Background',
+        onChange: (p) => {
+          L.mutate(d.id, (x) => { if (p.color) x.style.fill = p.color; if (p.fillOpacity !== undefined) x.style.fillOpacity = p.fillOpacity; });
+          const bar = bg.querySelector('span');
+          bar.style.background = st.fill || st.color; bar.style.opacity = Math.max(0.25, st.fillOpacity ?? 0.15);
+        } });
+      this.root.append(bg);
+    }
     if (!['text', 'pricelabel', 'fixedvp'].includes(d.type)) {
       const wb = el('button', 'sb-btn sb-width', `${st.width}px`);
       wb.title = 'Line thickness';
@@ -176,9 +201,21 @@ export function openSettings(L, d0) {
         body.append(el('div', 'ds-hint', 'Estimated from candles: each candle’s volume is spread evenly over its high–low range (no broker API gives trade-by-trade data). Not exchange volume-at-price.'));
         return;
       }
+      const sep = BG_TOOLS.has(d.type);
       const c = el('button', 'sb-btn sb-color'); c.innerHTML = `<span class="sb-swatch" style="background:${esc(st.color)}"></span>`;
-      c.onclick = () => colorPicker(c, { color: st.color, opacity: FILL_TOOLS.has(d.type) ? (st.fillOpacity ?? 0.15) : null, onChange: (p) => { Object.assign(st, p); c.firstChild.style.background = st.color; } });
-      row('Colour', c);
+      c.onclick = () => colorPicker(c, { color: st.color, opacity: !sep && FILL_TOOLS.has(d.type) ? (st.fillOpacity ?? 0.15) : null, onChange: (p) => {
+        if (sep && p.color && !st.fill) st.fill = st.color;
+        Object.assign(st, p); c.firstChild.style.background = st.color;
+      } });
+      row(sep ? 'Border colour' : 'Colour', c);
+      if (sep) {
+        const b = el('button', 'sb-btn sb-color'); b.innerHTML = `<span class="sb-swatch" style="background:${esc(st.fill || st.color)}"></span>`;
+        b.onclick = () => colorPicker(b, { color: st.fill || st.color, opacity: st.fillOpacity ?? 0.15, onChange: (p) => {
+          if (p.color) { st.fill = p.color; b.firstChild.style.background = p.color; }
+          if (p.fillOpacity !== undefined) st.fillOpacity = p.fillOpacity;
+        } });
+        row('Background colour', b);
+      }
       if (d.type !== 'text' && d.type !== 'pricelabel') {
         const w = el('select'); [1, 2, 3, 4].forEach((v) => w.append(new Option(`${v}px`, v, false, st.width === v))); w.onchange = () => { st.width = +w.value; }; row('Thickness', w);
         const ds = el('select'); ['Solid', 'Dashed', 'Dotted'].forEach((v, i) => ds.append(new Option(v, i, false, (st.dash || 0) === i))); ds.onchange = () => { st.dash = +ds.value; }; row('Line style', ds);

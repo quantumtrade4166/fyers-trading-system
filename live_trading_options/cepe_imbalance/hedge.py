@@ -36,6 +36,7 @@ SPAN_PTS = {"NIFTY": 3000.0, "SENSEX": 9000.0}     # OTM distance searched for t
 MAX_PER_SIDE = 70                                  # strikes watched per side while hedges may be (re)bought
 LATE_S = 300                                       # engine down at hedge time: still buy up to 5 min late
 FRESH_S = 30.0                                     # a candidate's quote must be this fresh
+RECHECK_S = 10.0                                   # an UNKNOWN hedge order is looked up in Kotak's book this often
 ATTEMPTS = {"BUY": 3, "SELL": 5}
 WAIT_S = 2.0
 
@@ -81,6 +82,7 @@ class Hedge:
         self.name = runner.name
         self.lock = threading.RLock()
         self.busy = False
+        self._rechk_at = 0.0
         self.doc = {"date": runner.date, "status": "waiting", "msg": "", "legs": [], "orders": [], "done_at": None}
         self._load()
 
@@ -127,9 +129,17 @@ class Hedge:
         self._s = s
         self.r.event("hedge_settings", **s)
         out = {"ok": True, "settings": s}
-        if self.held() and (s["lots"] != old["lots"] or s["ce"] != old["ce"] or s["pe"] != old["pe"]):
+        if self.held() and (s["lots"] != old["lots"] or s["ce"] != old["ce"] or s["pe"] != old["pe"]
+                            or self._off_setting(s)):           # 8-Dec: also when an earlier resize never happened
             out["job"] = self._start("resize", wait=wait)
+            if not out["job"].get("ok"):
+                out.update(ok=False, error="settings saved, but the held hedges were NOT changed: "
+                                           + out["job"].get("error", ""))
         return out
+
+    def _off_setting(self, s) -> bool:
+        """A held hedge whose size / side does not match the settings (e.g. a Save refused while UNKNOWN)."""
+        return any(not s[x["kind"].lower()] or x["units"] != s["lots"] * x["lot"] for x in self.held())
 
     save_settings = save                                   # old name
 
@@ -204,8 +214,61 @@ class Hedge:
         return True
 
     def tick(self, now: dt.datetime):
+        if (self.r.live and self.doc["status"] == "unknown" and not self.busy
+                and time.time() - self._rechk_at > RECHECK_S):        # owner 8-Dec: heal itself, off the timer
+            self._rechk_at = time.time()
+            threading.Thread(target=self.recheck, daemon=True, name=f"CepeHedgeChk-{self.name}").start()
+            return
         if self.due(now):
             self.deploy(how="time")
+
+    def recheck(self) -> dict:
+        """Owner 8-Dec: at 09:15 Kotak kept both hedge buys in 'validation pending' ~8 s and refused the cancel,
+        so they were marked UNKNOWN with 0 held - but Kotak filled them in full. That locked every lot change
+        (UNKNOWN), Clear (Kotak holds them) and Exit (record holds none). Now such an order is looked up again
+        in Kotak's order book (by its order id); its fill is booked, and once every order has a final state the
+        UNKNOWN is cleared. Nothing is sent to Kotak here."""
+        if not self.r.live:
+            return {"ok": True, "status": self.doc["status"]}
+        from live_trading_options.cepe_imbalance import live as LV
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "error": "hedge orders are being sent"}
+            if self.doc["status"] != "unknown":
+                return {"ok": True, "status": self.doc["status"]}
+            self.busy = True
+        try:
+            b = self.r.book
+            for o in [o for o in self.doc["orders"] if o.get("status") not in LV.TERMINAL]:
+                if not b._refresh(o) or o.get("read_error"):
+                    o.pop("read_error", None)
+                    return {"ok": False, "error": "cannot read Kotak's order book - try again"}
+                got = o["filled"] - o.get("booked", 0)
+                leg = next((x for x in self.doc["legs"] if x["key"] == o["key"]), None)
+                if got > 0 and leg is not None:
+                    self._fill(leg, o["side"], got, o["avg"] or float(o["limit"]))
+                    o["booked"] = o["filled"]
+            with self.lock:
+                left = [o for o in self.doc["orders"] if o.get("status") not in LV.TERMINAL]
+                if not left:
+                    done = []
+                    for x in self.doc["legs"]:
+                        if x.pop("unknown", None):
+                            x["msg"] = (f"Kotak confirmed it later: {x.get('lots', 0):g} lots held @ {x['avg']:g}"
+                                        if x["units"] else "Kotak confirmed it later: nothing filled")
+                            done.append(f"{x['kind']} {x['strike']:g}: {x['msg']}")
+                    self.doc.update(status=self._settled_status(),
+                                    msg="record fixed from Kotak's order book - " + ("; ".join(done) or "all final"))
+                self._save()
+                st = self.doc["status"]
+        finally:
+            with self.lock:
+                self.busy = False
+        if st != "unknown":
+            self.r.event("hedge_recheck", status=st, msg=self.doc["msg"][:300])
+            log.warning("%s HEDGE recheck -> %s: %s", self.name, st, self.doc["msg"])
+        return {"ok": st != "unknown", "status": st,
+                **({} if st != "unknown" else {"error": "Kotak still shows an earlier hedge order as not final"})}
 
     # ── owner actions ───────────────────────────────────────────────────────
     def deploy(self, how="now", wait=False) -> dict:
@@ -226,6 +289,8 @@ class Hedge:
 
     def clear(self) -> dict:
         """Forget today's hedge record (to buy again at the time). Only when nothing is held."""
+        if self.doc["status"] == "unknown" and not self.busy:
+            self.recheck()
         with self.lock:
             if self.busy:
                 return {"ok": False, "error": "hedge orders are being sent"}
@@ -242,6 +307,8 @@ class Hedge:
 
     # ── jobs ────────────────────────────────────────────────────────────────
     def _start(self, job, how="now", wait=False) -> dict:
+        if self.doc["status"] == "unknown" and not self.busy:
+            self.recheck()                                    # Kotak may have answered by now
         with self.lock:
             if self.busy:
                 return {"ok": False, "error": "hedge orders are being sent already"}

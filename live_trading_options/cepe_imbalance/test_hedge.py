@@ -218,3 +218,47 @@ def test_buy_refused_when_disarmed_but_sell_allowed(universe):
     g.k.calls.clear()
     h.save({"lots": 1}, wait=True)                                          # reducing still works
     assert {t for t, _s, _q in _calls(g)} == {"S"}
+
+
+def test_late_kotak_confirmation_heals_the_unknown(universe, monkeypatch):
+    """Owner 8-Dec: Kotak kept the 09:15 hedge buys 'validation pending' and refused the cancel -> UNKNOWN with
+    0 held, though Kotak filled them. The record must heal from Kotak's order book and lots must change again."""
+    monkeypatch.setattr(H, "RECHECK_S", 0.0)
+    g = rig(universe)
+    h = g.eng.runners[LIVE].hedge
+    h.save({"on": True, "price": 1, "lots": 3})
+    for c in h.candidates("CE") + h.candidates("PE"):                       # orders rest, cancel not accepted
+        g.k.no_fill.add(c.symbol)
+        g.k.ignore_cancel.add(c.symbol)
+    h.deploy(wait=True)
+    assert h.view()["status"] == "unknown" and not h.held()
+    assert not h.save({"lots": 2}, wait=True)["ok"] or not h.held()        # nothing held on record yet
+    for row in g.k.orders.values():                                         # ... Kotak fills them a bit later
+        row.update(ordSt="complete", fldQty=row["qty"], avgPrc=row["prc"])
+    h.tick(MON)                                                             # the timer looks again by itself
+    for _ in range(200):
+        if h.doc["status"] != "unknown" and not h.busy:
+            break
+        import time; time.sleep(0.01)
+    v = h.view()
+    assert v["status"] == "holding" and all(x["units"] == 195 and not x["unknown"] for x in v["legs"])
+    assert "confirmed it later" in v["msg"]
+    g.k.no_fill.clear(); g.k.ignore_cancel.clear()                          # Kotak back to normal
+    g.k.calls.clear()
+    j = h.save({"lots": 2}, wait=True)                                     # setting already 2: still resized
+    assert j["ok"] and sorted(t for t, _s, _q in _calls(g)) == ["S", "S"]
+    assert all(x["units"] == 130 for x in h.held())
+
+
+def test_clear_rechecks_first(universe):
+    g = rig(universe)
+    h = g.eng.runners[LIVE].hedge
+    h.save({"on": True, "price": 1, "lots": 1, "pe": False})
+    for c in h.candidates("CE"):
+        g.k.no_fill.add(c.symbol)
+        g.k.ignore_cancel.add(c.symbol)
+    h.deploy(wait=True)
+    assert h.view()["status"] == "unknown"
+    for row in g.k.orders.values():                                         # Kotak cancelled it in the end
+        row.update(ordSt="cancelled")
+    assert h.clear()["ok"] and h.view()["status"] == "waiting"

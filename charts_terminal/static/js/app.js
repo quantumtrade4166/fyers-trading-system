@@ -24,6 +24,7 @@ import { LAYOUT, LAYOUTS, layoutIcon, buildLayout } from './ui/layout.js';
 import { isBrickType } from './chart/types.js';
 import { FnoPanel } from './ui/fno.js';
 import { openChain } from './ui/chain.js';
+import { initBasket, onBasket, basketCount, openBasket, openPositions, addLeg } from './ui/basket.js';
 import { openChartSettings } from './ui/chartsettings.js';
 import { AlertsPanel, openAlertDialog, initAlerts, ALERT_ICON } from './ui/alerts.js';
 
@@ -510,7 +511,7 @@ async function openChainFor(root, expiry = null) {
     const info = await infoOf(p.inst);
     if (info?.underlying?.root === root) { refPrice = p.bars.at(-1)[4]; refLabel = `${p.inst.symbol} chart's last`; }
   }
-  openChain({ root, expiry, refPrice, refLabel, onPick: (c) => app.active.setSymbol(c), onNewPanel: openInNewPanel });
+  openChain({ root, expiry, refPrice, refLabel, onPick: (c) => app.active.setSymbol(c), onNewPanel: openInNewPanel, onBasket: addLeg });
 }
 
 const GROW = { 2: '2h', 3: '3l', 4: '4', 5: '6', 6: '6', 7: '8', 8: '8' };
@@ -780,6 +781,12 @@ async function boot() {
   });
   document.getElementById('tb-ws').onclick = (e) => workspaceMenu(e.currentTarget);
   document.getElementById('tb-theme').onclick = () => settings.setTheme(settings.get().theme === 'light' ? 'dark' : 'light');
+  const bkBtn = document.getElementById('tb-basket');
+  bkBtn.onclick = () => openBasket(bkBtn);
+  onBasket(() => { const n = basketCount(), c = bkBtn.querySelector('.tb-count'); c.hidden = !n; c.textContent = n; });
+  initBasket();
+  const posBtn = document.getElementById('tb-pos');
+  posBtn.onclick = () => openPositions(posBtn);
   document.getElementById('tb-chain').onclick = async () => {
     const info = app.active?.inst && await infoOf(app.active.inst);
     if (info?.has_derivatives && info.underlying) openChainFor(info.underlying.root);

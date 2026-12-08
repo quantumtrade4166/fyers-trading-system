@@ -17,7 +17,7 @@ export function atmStrike(strikes, price) {
   return best;
 }
 
-export async function openChain({ root, expiry = null, refPrice = null, refLabel = '', onPick, onNewPanel }) {
+export async function openChain({ root, expiry = null, refPrice = null, refLabel = '', onPick, onNewPanel, onBasket = null }) {
   document.querySelector('.chain-back')?.remove();
   const back = el('div', 'modal-back chain-back');
   const m = el('div', 'modal chain-modal');
@@ -25,7 +25,7 @@ export async function openChain({ root, expiry = null, refPrice = null, refLabel
   m.innerHTML = `<div class="modal-head"><span class="ch-title">Option chain · ${esc(root)}</span><button class="x" title="Close (Esc)">✕</button></div>
     <div class="ch-exps"></div><div class="ch-info"></div>
     <div class="ch-table"><div class="wl-empty">Loading…</div></div>
-    <div class="ch-foot"><span>Click a call or put to chart it · Ctrl-click opens it in a new chart panel</span>
+    <div class="ch-foot"><span>Click a call or put to chart it · Ctrl-click: new chart panel · hover, then <b class="bs-b">B</b> / <b class="bs-s">S</b>: add to the basket</span>
       <span class="ch-range"></span></div>`;
   document.body.append(back);
   let timer = null, exp = expiry, data = null, centred = false, deriv = null, lastCloseTried = false;
@@ -137,6 +137,16 @@ export async function openChain({ root, expiry = null, refPrice = null, refLabel
           if (e.ctrlKey || e.metaKey) { onNewPanel(c); toast(`${c.symbol} opened in a new chart panel`); return; }
           onPick(c); close();
         };
+        if (onBasket && (i === 3 || i === 5)) {                       // LTP cell: hover shows Buy / Sell -> basket
+          const bs = el('span', 'ch-bs');
+          for (const side of ['B', 'S']) {
+            const b = el('button', side === 'B' ? 'bs-b' : 'bs-s', side);
+            b.title = `${side === 'B' ? 'Buy' : 'Sell'} ${c.symbol} — add to the basket`;
+            b.onclick = (e) => { e.stopPropagation(); onBasket({ ...c, strike: s.strike, kind: i < 4 ? 'CE' : 'PE', root }, side); };
+            bs.append(b);
+          }
+          tds[i].append(bs);
+        }
       }
       body.append(tr);
     }

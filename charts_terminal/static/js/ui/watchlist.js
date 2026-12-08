@@ -201,11 +201,30 @@ export class Watchlist {
     const items = [{ label: 'Open chart', value: 'open' }];
     if (this.onNewPanel) items.push({ label: 'Open in a new chart panel', value: 'panel' });
     items.push({ label: root ? `Option chain (${root})` : 'Option chain — no options', value: root ? 'chain' : 'none' });
+    items.push({ sep: true }, { header: `Add ${it.symbol} to watchlist` });
+    for (const l of this.lists.filter((x) => !x.builtin && x !== this.cur)) {
+      const has = l.items.some((i) => i.token === it.token);
+      items.push({ label: l.name, value: `add:${l.id}`, hint: has ? '✓ already in' : `${l.items.filter((i) => !i.section).length}` });
+    }
+    items.push({ label: 'New list…', value: 'addnew' });
     popMenu(anchor, items, (v) => {
       if (v === 'open') this.onOpen(it);
       else if (v === 'panel') this.onNewPanel(it);
       else if (v === 'chain') this.openChain(it);
+      else if (v === 'addnew') this.newList(null, [slim(it)], false);
+      else if (v.startsWith('add:')) this.addTo(this.lists.find((l) => l.id === v.slice(4)), it);
     });
+  }
+
+  /** Add one symbol to a list of the user's (right-click "Add to watchlist"). */
+  addTo(list, it) {
+    if (!list || list.builtin) return;
+    if (list.items.some((i) => i.token === it.token)) { toast(`${it.symbol} is already in ${list.name}`); return; }
+    list.items.push(slim(it));
+    api.save('watchlist', list.id, { name: list.name, items: list.items })
+      .then(() => toast(`Added ${it.symbol} to ${list.name}`))
+      .catch((e) => toast(`Saving list failed: ${e.message}`, 'err'));
+    if (list === this.cur) { this.subscribe(); this.renderRows(); }
   }
 
   dnd(node, idx) {
@@ -312,12 +331,13 @@ export class Watchlist {
     }
   }
 
-  async newList(name = null, items = []) {
+  async newList(name = null, items = [], openIt = true) {
     name = name || prompt('Name of the new list', 'New list');
     if (!name) return;
     const l = { id: `wl${Date.now().toString(36)}`, name, items };
     this.lists.splice(this.lists.filter((x) => !x.builtin).length, 0, l);
     await api.save('watchlist', l.id, { name, items }).catch(() => {});
-    this.open(l.id);
+    if (openIt) this.open(l.id);
+    else toast(`Created ${name}${items[0] ? ` with ${items[0].symbol}` : ''}`);
   }
 }
