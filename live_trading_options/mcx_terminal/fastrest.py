@@ -19,8 +19,12 @@ from requests.adapters import HTTPAdapter
 
 log = logging.getLogger("mcx.fastrest")
 
-CONNECT_TIMEOUT = 3.0
-READ_TIMEOUT = 8.0
+# 8-Dec-2026: Windows re-sends a lost SYN at +1 s and +3 s (InitialRto 1 s). 3.0 s allowed only TWO tries and this
+# VPS loses ~3-7% of first SYNs to Kotak -> ConnectTimeouts. 4.5 s lets the third try land.
+CONNECT_TIMEOUT = 4.5
+# 9-Dec-2026: 8 s -> 10 s (owner's choice). A slow reply that lands between 8 and 10 s is a clean answer instead of
+# an UNKNOWN order (-> up to 60 s of book checks -> halt). Only a stuck reply waits longer; normal replies take <0.3 s.
+READ_TIMEOUT = 10.0
 
 
 _SSL_CTX = None

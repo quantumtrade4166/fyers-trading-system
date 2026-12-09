@@ -449,6 +449,23 @@ def test_lots_change_in_trade_resizes_live_book(universe):
     assert sum(g.legs()["CE"].values()) == sum(g.legs()["PE"].values()) == 3
 
 
+def test_lots_raise_rejected_for_margin_keeps_the_book(universe):
+    """Owner 9-Dec-2026 (8-Dec 15:12 NIFTY_SYN2_LIVE: 15 lots rejected for margin -> whole book squared off): the
+    open book stays exactly as it was, the new lots already sold are bought back, no halt, no exit-all."""
+    g = _live_rig(universe, "NIFTY_SYN_LIVE")
+    g.eng.start("NIFTY_SYN_LIVE")
+    held = g.legs()
+    pes = sorted(p.symbol for p in g.r.book.positions.values() if p.lots and p.symbol.endswith("PE"))
+    g.k.reject[pes[-1]] = "RMS:Margin Exceeds,Cash Available:5538842.36,Additional margin required:1696156.44"
+    g.eng.set_params("NIFTY_SYN_LIVE", {"lots": 2})
+    g.r.strategy.evaluate(g.r.ctx)
+    assert g.r.book.fault is None and g.r.state["phase"] == "in" and not g.r.book.pending_exit
+    assert g.legs() == held, g.legs()
+    assert g.broker_net() == {k: -65 for k, p in g.r.book.positions.items() if p.lots}
+    assert "margin" in (g.r.state.get("blocked") or "").lower()
+    assert any(o["side"] == "BUY" and "undo" in (o.get("reason") or "") for o in g.r.book.orders)
+
+
 # ── 26-Nov-2026: entry fixes (stale opening prices, slow fills, market moving during the entry) ──────────────
 
 def test_entry_waits_until_synthetic_agrees_with_index(universe, monkeypatch):

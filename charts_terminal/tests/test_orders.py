@@ -200,6 +200,17 @@ def test_payoff_js():
     assert "no price" in o["miss"]
 
 
+def test_drawing_trading_clock_js():
+    """Drawings keep their candles on every timeframe: nights and weekends are not counted."""
+    import subprocess
+    from pathlib import Path
+    r = subprocess.run(["node", str(Path(__file__).resolve().parent.parent / "static" / "tests" / "run_timemap.mjs")],
+                       capture_output=True, text=True, check=True)
+    o = json.loads(r.stdout)
+    assert o == {"weekend": 0, "friToMon": 1, "satEqMon": True, "days": 22, "bars5": 1650, "round": True,
+                 "next": "2026-12-07T09:20"}
+
+
 def _asgi_get(app, path):
     """Minimal ASGI GET (no test-client package on this machine) -> (status, headers, body)."""
     out = {"body": b""}

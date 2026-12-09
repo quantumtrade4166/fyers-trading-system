@@ -554,6 +554,9 @@ class Hedge:
         err, oid = LV.resp_error(r), LV.extract_oid(r)
         if oid and not err:
             o.update(oid=oid, status="OPEN")
+        elif not oid and err and LV.not_sent(err):          # 8-Dec: never reached Kotak -> next try re-sends
+            o.update(status="REJECTED", not_sent=True,
+                     reason=f"hedge - not sent, could not connect to Kotak ({err[:90]}) - re-sending")
         elif not oid and (not err or LV.is_timeout(err)):
             o["reason"] = f"hedge - no clear reply from Kotak ({err or 'no order id'}) - checking its order book"
         else:

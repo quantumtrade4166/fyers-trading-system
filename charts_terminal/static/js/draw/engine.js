@@ -6,6 +6,7 @@ import { api } from '../core/api.js';
 import { Emitter, debounce, fmtNum, fmtVol, decimalsOf } from '../core/util.js';
 import { tfSeconds, fmtTime } from '../core/tf.js';
 import { TOOL } from './tools.js';
+import { sessionOf, tradingSecs, fromTradingSecs, barTradingSecs } from './timemap.js';
 import { dist } from './geom.js';
 
 let _seq = 0;
@@ -20,7 +21,15 @@ export const drawState = {
   tool: null, magnet: false, stay: false, hideAll: false, lockAll: false,
   lastStyle: {},                    // last style used per tool id (new drawings inherit it)
   set(p) { Object.assign(this, p); this.events.emit('change', this); },
+  /** Remember a drawing's look for the next one of its kind — saved, so it survives reloads and devices. */
+  rememberStyle(type, style) {
+    const { text, ...keep } = style || {};
+    this.lastStyle[type] = JSON.parse(JSON.stringify(keep));
+    saveStyles();
+  },
 };
+const saveStyles = debounce(() => api.save('prefs', 'drawstyle', drawState.lastStyle).catch(() => {}), 800);
+api.load('prefs', 'drawstyle').then((v) => { if (v && typeof v === 'object') Object.assign(drawState.lastStyle, v); }).catch(() => {});
 
 // ── store: drawings of one symbol in one layout, shared by every pane showing it ──
 class DrawStore {
@@ -142,20 +151,24 @@ export class DrawingLayer {
   M(size) {
     const p = this.pane, ts = p.chart.timeScale(), s = p.series;
     const pts = p.points;
-    const step = tfSeconds(p.tf);
     const n = pts.length;
+    // outside the loaded bars: count trading time (session, weekdays), never nights and weekends
+    const sess = sessionOf(p.inst?.exchange), unit = barTradingSecs(p.tf, sess);
+    const U = (t) => tradingSecs(t, sess) / unit;
+    const coarse = p.tf.kind === 'D' || p.tf.kind === 'W' || p.tf.kind === 'M';
     const l = (t) => {
       if (!n) return 0;
-      if (t <= pts[0].time) return (t - pts[0].time) / step;
-      if (t >= pts[n - 1].time) return n - 1 + (t - pts[n - 1].time) / step;
+      if (t <= pts[0].time) return U(t) - U(pts[0].time);
+      if (t >= pts[n - 1].time) return n - 1 + U(t) - U(pts[n - 1].time);
       let lo = 0, hi = n - 1;
       while (hi - lo > 1) { const m = (lo + hi) >> 1; if (pts[m].time <= t) lo = m; else hi = m; }
+      if (coarse) return lo;           // an intraday point sits on its day's (week's, month's) candle
       return lo + (t - pts[lo].time) / (pts[hi].time - pts[lo].time);
     };
     const t = (L) => {
       if (!n) return 0;
-      if (L <= 0) return pts[0].time + L * step;
-      if (L >= n - 1) return pts[n - 1].time + (L - (n - 1)) * step;
+      if (L <= 0) return fromTradingSecs(tradingSecs(pts[0].time, sess) + L * unit, sess);
+      if (L >= n - 1) return fromTradingSecs(tradingSecs(pts[n - 1].time, sess) + (L - (n - 1)) * unit, sess);
       const i = Math.floor(L), f = L - i;
       return pts[i].time + f * (pts[i + 1].time - pts[i].time);
     };
@@ -364,7 +377,7 @@ export class DrawingLayer {
   startCreate(type, p, M) {
     const tool = TOOL[type];
     const a = this.anchorAt(p.x, p.y, M);
-    const style = { ...DEFAULT_STYLE, ...(tool.defaults || {}), ...(drawState.lastStyle[type] || {}) };
+    const style = { ...DEFAULT_STYLE, ...(tool.defaults || {}), ...JSON.parse(JSON.stringify(drawState.lastStyle[type] || {})) };
     const d = { id: uid(), type, pts: [a], style, locked: false, hidden: false };
     if (tool.n === 1) {
       if (tool.init) tool.init(d, M, a);
@@ -437,7 +450,7 @@ export class DrawingLayer {
     if (!d) return;
     this.store.snapshot();
     fn(d);
-    if (d.style) drawState.lastStyle[d.type] = { color: d.style.color, width: d.style.width, dash: d.style.dash, fillOpacity: d.style.fillOpacity };
+    if (d.style) drawState.rememberStyle(d.type, d.style);
     this.store.changed();
     this.events.emit('select', this.current());
   }

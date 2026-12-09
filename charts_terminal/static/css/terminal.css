@@ -270,7 +270,7 @@ input:focus, select:focus { border-color: var(--accent); }
 .wl-name:hover, .wl-add:hover, .wl-menu:hover { background: var(--hover); }
 .wl-fill { flex: 1; }
 .wl-add, .wl-menu { width: 30px; height: 30px; border-radius: 4px; font-size: 16px; color: var(--text); }
-.wl-cols, .wl-row { display: grid; grid-template-columns: minmax(0, 1.5fr) 1fr 0.8fr 0.8fr; align-items: center; padding: 0 22px 0 12px; }
+.wl-cols, .wl-row { display: grid; grid-template-columns: minmax(0, 2.1fr) 1fr 0.75fr 0.75fr; align-items: center; padding: 0 22px 0 12px; }
 .wl-cols { color: var(--muted); font-size: 11px; height: 26px; border-bottom: 1px solid var(--border); }
 .wl-cols span { cursor: pointer; user-select: none; }
 .wl-cols span:not(:first-child), .wl-row span:not(.wl-sym) { text-align: right; }
@@ -282,7 +282,14 @@ input:focus, select:focus { border-color: var(--accent); }
 .wl-body { flex: 1; overflow: auto; }
 .wl-row { position: relative; height: 30px; cursor: pointer; font-size: 13px; }
 .wl-row:hover { background: var(--hover); }
-.wl-row.active { background: var(--sel); }
+.wl-row.active { background: var(--sel); box-shadow: inset 0 0 0 1px var(--accent), inset 3px 0 0 var(--accent); border-radius: 3px; }
+.wl-row.active .wl-sym b { color: var(--accent); font-weight: 600; }
+.wl-badge { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%;
+  color: #fff; font-size: 8.5px; font-weight: 700; margin-right: 6px; vertical-align: middle; flex: none; letter-spacing: -0.2px; }
+.wl-badge.idx { background: #2a2e39; color: #5b9cf6; border: 1px solid #434651; }
+.theme-light .wl-badge.idx { background: #e0e3eb; color: #2962ff; border-color: #c9cbd3; }
+.wl-sym { display: flex; align-items: center; }
+.wl-sym b { overflow: hidden; text-overflow: ellipsis; }
 .wl-sym { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .wl-sym b { font-weight: 500; }
 .wl-sym i { font-style: normal; font-size: 10px; color: var(--muted); margin-left: 5px; border: 1px solid var(--border2); border-radius: 3px; padding: 0 3px; }
@@ -644,3 +651,10 @@ input:focus, select:focus { border-color: var(--accent); }
 .pf-src { font-size: 10px; color: var(--muted); }
 .pf-grid { stroke: var(--border); stroke-width: 1; stroke-opacity: 0.6; }
 .pf-margin i { flex: 1 1 auto; }
+
+/* positions grouped by instrument */
+.pos-table tr.pos-group { cursor: pointer; background: var(--panel2, rgba(255,255,255,0.03)); }
+.pos-table tr.pos-group:hover { background: var(--hover); }
+.pos-table tr.pos-group td { border-top: 1px solid var(--border); font-size: 12.5px; }
+.pos-table tr.pos-group .pos-caret { display: inline-block; width: 14px; color: var(--muted); }
+.pos-table tr.pos-leg td:first-child { padding-left: 22px; }

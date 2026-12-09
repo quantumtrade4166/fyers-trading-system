@@ -318,6 +318,7 @@ export function openPositions(anchor) {
   head.insertBefore(tabs, head.querySelector('.op-fill'));
   const body = p.querySelector('.op-body');
   let data = null, timer = null, showFills = false;
+  const openGroups = new Set();                   // instruments whose positions are listed
   const price = priceFeed(p, () => (data?.positions || []).filter((x) => x.net && x.token).map((x) => x.token), () => paint());
 
   const load = async () => {
@@ -339,19 +340,31 @@ export function openPositions(anchor) {
     if (data.error) { body.innerHTML = `<div class="op-empty err">${esc(data.error)}</div>`; return; }
     const live = posTab === 'live';
     let tot = 0, priced = true;
-    const rows = (data.positions || []).map((x) => {
+    const groups = new Map();                      // instrument -> {rows, pnl, open, priced}
+    (data.positions || []).forEach((x) => {
       const pr = x.net && x.token ? price(x.token) : null;
       const ltp = pr?.price ?? x.ltp ?? null;
       const mtm = x.net ? (ltp !== null ? (ltp - x.avg) * x.net * (x.mult || 1) : null) : 0;
       if (x.net && mtm === null) priced = false;
       const pnl = (mtm || 0) + (x.realized || 0);
       tot += pnl;
+      const g0 = (x.root || x.name || x.symbol || '?').toUpperCase();
+      if (!groups.has(g0)) groups.set(g0, { rows: [], pnl: 0, open: 0, n: 0, priced: true });
+      const g = groups.get(g0);
+      g.pnl += pnl; g.n += 1; if (x.net) g.open += 1; if (x.net && mtm === null) g.priced = false;
       const lots = x.lot ? x.net / x.lot : x.net;
-      return `<tr class="${x.net ? '' : 'closed'}"><td class="bk-sym" title="${esc(x.symbol || '')}"><b>${esc(legName({ ...x, root: x.root || x.name }))}</b><i>${esc(fmtExpiry(x.expiry || ''))}</i></td>
+      g.rows.push(`<tr class="pos-leg ${x.net ? '' : 'closed'}" data-g="${esc(g0)}" ${openGroups.has(g0) ? '' : 'hidden'}><td class="bk-sym" title="${esc(x.symbol || '')}"><b>${esc(legName({ ...x, root: x.root || x.name }))}</b><i>${esc(fmtExpiry(x.expiry || ''))}</i></td>
         <td class="${x.net > 0 ? 'up' : x.net < 0 ? 'dn' : 'muted'}">${x.net ? `${x.net > 0 ? '+' : ''}${fmtNum(lots, lots % 1 ? 2 : 0)} lot` : 'closed'}<i>${x.net ? Math.abs(x.net) : ''}</i></td>
         <td>${fmtNum(x.avg, 2)}</td><td title="${esc(pr?.src || x.ltp_src || '')}">${x.net ? fmtNum(ltp, 2) : '—'}</td>
         <td class="${pnl >= 0 ? 'up' : 'dn'}">${x.net && mtm === null ? '—' : fmtNum(pnl, 0)}</td>
-        <td>${!live && x.net ? `<button class="btn tiny pos-exit" data-t="${x.token}">Exit</button>` : ''}</td></tr>`;
+        <td>${!live && x.net ? `<button class="btn tiny pos-exit" data-t="${x.token}">Exit</button>` : ''}</td></tr>`);
+    });
+    const rows = [...groups.entries()].sort((a, b) => (b[1].open > 0) - (a[1].open > 0) || a[0].localeCompare(b[0])).map(([name, g]) => {
+      const on = openGroups.has(name);
+      return `<tr class="pos-group ${on ? 'on' : ''} ${g.open ? '' : 'closed'}" data-g="${esc(name)}"><td class="bk-sym"><span class="pos-caret">${on ? '▾' : '▸'}</span><b>${esc(name)}</b></td>
+        <td class="muted" colspan="3">${g.open ? `${g.open} open` : 'all closed'}${g.n > g.open ? ` · ${g.n - g.open} closed` : ''}</td>
+        <td class="${g.pnl >= 0 ? 'up' : 'dn'}"><b>${g.priced ? fmtNum(g.pnl, 0) : '—'}</b></td>
+        <td>${!live && g.open ? `<button class="btn tiny pos-exitg" data-g="${esc(name)}">Exit</button>` : ''}</td></tr>${g.rows.join('')}`;
     }).join('');
     let top = '';
     if (live) {
@@ -370,7 +383,21 @@ export function openPositions(anchor) {
           <td class="${f.side === 'B' ? 'up' : 'dn'}">${f.side === 'B' ? 'BUY' : 'SELL'}${f.exit ? ' (exit)' : ''}</td><td>${esc(f.symbol)}</td><td>${f.qty}</td>
           <td>${fmtNum(f.price, 2)}</td><td class="muted">${esc(f.src)}</td></tr>`).join('') || '<tr><td class="muted">No paper trades.</td></tr>'}</table>` : ''}`
         : ''}`;
-    body.querySelectorAll('.pos-exit').forEach((b) => { b.onclick = () => act(() => api.paperExit(+b.dataset.t)); });
+    body.querySelectorAll('.pos-exit').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); act(() => api.paperExit(+b.dataset.t)); }; });
+    body.querySelectorAll('.pos-group').forEach((r) => {
+      r.onclick = () => { const g = r.dataset.g; if (openGroups.has(g)) openGroups.delete(g); else openGroups.add(g); paint(); };
+    });
+    body.querySelectorAll('.pos-exitg').forEach((b) => {
+      b.onclick = async (e) => {
+        e.stopPropagation();
+        const toks = (data.positions || []).filter((x) => x.net && x.token && (x.root || x.name || x.symbol || '?').toUpperCase() === b.dataset.g).map((x) => x.token);
+        if (!toks.length || !confirm(`Close all ${toks.length} open PAPER position(s) in ${b.dataset.g} at the latest price?`)) return;
+        const msgs = [];
+        for (const t of toks) { try { const r = await api.paperExit(t); msgs.push(r.msg); } catch (err) { msgs.push(err.message); } }
+        toast(msgs.join(' · '), 'info', 6000);
+        load();
+      };
+    });
     body.querySelector('.pos-exitall')?.addEventListener('click', () => { if (confirm('Close every open PAPER position at the latest price?')) act(() => api.paperExit()); });
     body.querySelector('.pos-clear')?.addEventListener('click', () => act(() => api.paperClear()));
     body.querySelector('.bk-fills')?.addEventListener('click', () => { showFills = !showFills; paint(); });

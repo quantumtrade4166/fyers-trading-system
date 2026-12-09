@@ -16,6 +16,19 @@ const DEFAULT_LIST = { name: 'My watchlist', items: [
   { token: 341249, symbol: 'HDFCBANK', exchange: 'NSE', kind: 'EQ', tick: 0.1 },
   { token: 408065, symbol: 'INFY', exchange: 'NSE', kind: 'EQ', tick: 0.1 },
 ] };
+// Round symbol badge in front of every row (no broker gives company logos: a coloured initial, the same
+// colour for a symbol everywhere; indices get the index mark).
+const BADGE_COLORS = ['#2962ff', '#089981', '#f23645', '#ff9800', '#9c27b0', '#00bcd4', '#e91e63', '#4caf50', '#673ab7', '#795548', '#607d8b', '#f57f17'];
+export function badge(it) {
+  if (it.kind === 'INDEX') {
+    return `<span class="wl-badge idx" title="Index"><svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 12l4-4 3 2 5-6"/></svg></span>`;
+  }
+  const name = (it.root || it.symbol || '?').replace(/^[^A-Z0-9]+/i, '');
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const txt = name.slice(0, /^[0-9]/.test(name) ? 2 : 1).toUpperCase();
+  return `<span class="wl-badge" style="background:${BADGE_COLORS[h % BADGE_COLORS.length]}">${esc(txt)}</span>`;
+}
 const slim = (i) => ({ token: i.token, symbol: i.symbol, exchange: i.exchange, kind: i.kind, tick: i.tick, name: i.name, expiry: i.expiry, strike: i.strike, lot: i.lot, root: i.root });
 
 export class Watchlist {
@@ -151,7 +164,7 @@ export class Watchlist {
       }
       const r = el('div', `wl-row${it.token === active ? ' active' : ''}${this.cur.builtin ? ' wl-ro' : ''}`);
       r.dataset.token = it.token;
-      r.innerHTML = `<span class="wl-sym"><b>${esc(it.symbol)}</b>${it.kind !== 'EQ' && it.kind !== 'INDEX' ? `<i>${esc(it.kind)}</i>` : ''}</span>
+      r.innerHTML = `<span class="wl-sym">${badge(it)}<b>${esc(it.symbol)}</b>${it.kind !== 'EQ' && it.kind !== 'INDEX' ? `<i>${esc(it.kind)}</i>` : ''}</span>
         <span class="wl-ltp">—</span><span class="wl-chg">—</span><span class="wl-chgp">—</span>`;
       r.title = `${it.name || it.symbol} · ${it.exchange}`;
       r.onclick = () => { this.onOpen(it); this.body.querySelectorAll('.wl-row').forEach((x) => x.classList.toggle('active', x === r)); };

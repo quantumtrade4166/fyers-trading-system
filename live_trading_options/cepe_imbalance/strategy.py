@@ -343,18 +343,40 @@ class CePeImbalance(Strategy):
                     return False
             cs.append((c, side, lots))
         before = ctx.book.imbalance()["pct"]
-        fills = []
+        fills, sold = [], []
         for c, side, lots in cs:                                    # buy-backs come first in every op list
             t = ctx.book.order(c, side, lots, reason, **({'fast': True} if getattr(self, 'FAST_ORDERS', False) else {}))
             fills.append(f"{side} {lots} {c.symbol} @{t.get('price')}" if t.get("ok") else f"FAILED {c.symbol}")
+            if t.get("ok") and side == "SELL":
+                sold.append((c, lots))
             if not t.get("ok"):
                 ctx.log("order_failed", reason=reason, error=t.get("error"))
                 self._fail = "order"
+                if t.get("margin"):
+                    self._undo_margin(ctx, sold, c, t, reason)
                 return False
         ctx.state["blocked"] = ctx.state["blocked_key"] = None
         ctx.log("adjust", action=reason, imb_before=before, imb_after=ctx.book.imbalance()["pct"],
                 atm=ctx.state.get("atm"), fills=fills)
         return True
+
+    def _undo_margin(self, ctx, sold, c_fail, t, reason):
+        """Owner 9-Dec-2026: Kotak refused a NEW sell for margin -> keep everything the book held before this step,
+        buy back only the sells THIS step already made (incl. a part-fill of the refused order), so the book is
+        never left one-sided. No exit-all. Buy-backs need no margin."""
+        part = (t.get("filled_units") or 0) / max(1, c_fail.lot)
+        undo = list(sold) + ([(c_fail, part)] if part > 0 else [])
+        done, bad = [], []
+        for c, lots in undo:
+            r = ctx.book.order(c, "BUY", lots, f"{reason} - undo, Kotak margin short")
+            (done if r.get("ok") else bad).append(f"{lots:g} {c.symbol}")
+            if not r.get("ok"):
+                ctx.log("order_failed", reason="margin undo", error=r.get("error"))
+        msg = (f"{reason}: Kotak rejected for margin - positions kept"
+               + (f", new legs bought back ({', '.join(done)})" if done else "")
+               + (f", COULD NOT buy back {', '.join(bad)}" if bad else ""))
+        ctx.log("margin_reject", reason=reason, error=t.get("error"), undone=done, undo_failed=bad)
+        self.blocked(ctx, msg, key="margin")
 
     # ── rules ───────────────────────────────────────────────────────────────
     def plan_book(self, ctx, atm):

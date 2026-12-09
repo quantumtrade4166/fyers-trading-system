@@ -216,18 +216,39 @@ def test_adjustment_rolls_with_real_orders_and_stays_balanced(universe):
     assert g.broker_net() == own                          # own book == Kotak, contract by contract
 
 
-def test_margin_rejection_on_entry_flattens_and_halts(universe):
+def test_margin_rejection_on_entry_keeps_running_and_never_exits_all(universe):
+    # owner 9-Dec-2026: a margin rejection must not square off / halt the book. The entry's own legs are undone.
     g = Rig(universe)
     atm = g.m.atm(N, g.e)
     bad = g.m.contract(N, g.e, atm - 100, "PE")            # the last PE of the entry
     g.k.reject[bad.symbol] = "RMS:Margin Exceeds,Required:186000"
     g.eng.start(B)
-    assert g.r.state["phase"] == "halted" and not g.r.running
-    assert "MARGIN" in g.r.book.fault
-    assert g.open_lots() == 0 and g.broker_net() == {}    # everything sold was bought back
-    g.k.reject.clear()                                     # margin added: a fresh Start enters cleanly
-    assert g.eng.start(B)["ok"] and g.r.state["phase"] == "in" and g.r.book.fault is None
+    assert g.r.book.fault is None and g.r.state["phase"] != "halted" and g.r.running
+    assert "margin" in (g.r.state.get("blocked") or "").lower()
+    assert g.r.book.margin_reject and bad.symbol == g.r.book.margin_reject["symbol"]
+    assert g.open_lots() == 0 and g.broker_net() == {}    # the entry's own sells bought back, nothing one-sided
+    places = sum(1 for t, _ in g.k.calls if t == "place")
+    g.move(25600)                                          # inside the 60 s pause: nothing is sent to Kotak
+    assert sum(1 for t, _ in g.k.calls if t == "place") == places
+    g.k.reject.clear()                                     # margin added
+    g.r.book.margin_hold_until = 0.0                       # pause over
+    g.move(25600)
+    assert g.r.state["phase"] == "in" and g.r.book.fault is None and g.open_lots() == 6
+
+
+def test_margin_rejection_on_more_lots_keeps_the_open_book(universe):
+    # owner 9-Dec-2026: "when I deploy lots and Kotak rejects for margin, the algo should not square off everything"
+    g = Rig(universe)
+    g.eng.start(B)
+    held = g.legs()
     assert g.open_lots() == 6
+    for c in list(g.m.u.by_key.values()):                  # every new sell refused for margin
+        g.k.reject[c.symbol] = "RMS:Margin Exceeds,Cash Available:5538842.36,Additional margin required:1696156.44"
+    g.eng.set_params(B, {"lots": 2})
+    g.move(25600)
+    assert g.r.book.fault is None and g.r.state["phase"] == "in" and g.r.running
+    assert g.legs() == held and g.open_lots() == 6        # the 1-lot book is exactly as it was
+    assert not g.r.book.pending_exit
 
 
 def test_unfilled_sell_is_retried_then_halts(universe):
@@ -522,6 +543,112 @@ def test_is_timeout_words():
         assert LV.is_timeout(t), t
     for t in ("RMS:Rule: Check circuit limit", "Insufficient margin", "Invalid price"):
         assert not LV.is_timeout(t), t
+
+
+# ── 8-Dec-2026: ConnectTimeout = never reached Kotak ────────────────────────
+class _ApiExc(Exception):
+    """The Kotak SDK's ApiException as rest.py builds it: reason = "<requests exception name>\\n<text>"."""
+
+    def __init__(self, reason):
+        super().__init__(None)
+        self.status, self.reason = 0, reason
+
+
+CONNECT_TO = ("ConnectTimeout\nHTTPSConnectionPool(host='e22.kotaksecurities.com', port=443): Max retries exceeded "
+              "with url: /quick/order/rule/ms/place (Caused by ConnectTimeoutError(<HTTPSConnection>, 'Connection to "
+              "e22.kotaksecurities.com timed out. (connect timeout=4.5)'))")
+READ_TO = ("ReadTimeout\nHTTPSConnectionPool(host='e22.kotaksecurities.com', port=443): Read timed out. "
+           "(read timeout=8.0)")
+
+
+def test_not_sent_words():
+    for t in (LV.txt(_ApiExc(CONNECT_TO)), "ApiException: ConnectTimeout",
+              "ConnectionError\n... NameResolutionError: Failed to resolve 'e22.kotaksecurities.com'",
+              "ConnectionError\n... [Errno 11001] getaddrinfo failed",
+              "ConnectionError\n... NewConnectionError: Failed to establish a new connection: [WinError 10061]"):
+        assert LV.not_sent(t), t
+    for t in (LV.txt(_ApiExc(READ_TO)), "time out", "ConnectionError\n('Connection aborted.', RemoteDisconnected(...))",
+              "Connection reset by peer", "502 Bad Gateway", "Gateway Time-out", "Insufficient margin", "",
+              "SSLError: The handshake operation timed out"):
+        assert not LV.not_sent(t), t
+
+
+def test_connect_timeout_is_resent_and_the_entry_completes(universe):
+    """12:59 on 8-Dec: SELL 25900 PE -> "ApiException: ConnectTimeout" (never left the VPS) -> UNSETTLED ->
+    exit all (-Rs 20,618). Now it is re-sent at once and the entry completes; Kotak sees ONE order for it."""
+    g = Rig(universe)
+    real, failed = g.k.place_order, []
+
+    def place_order(**kw):
+        if not failed:                                      # the very first order: connection never opened
+            failed.append(kw["trading_symbol"])
+            g.k.calls.append(("connect_timeout", kw))
+            return {"error": _ApiExc(CONNECT_TO)}           # exactly what the SDK's order_placing returns
+        return real(**kw)
+    g.k.place_order = place_order
+    assert g.eng.start(B)["ok"]
+    b = g.r.book
+    assert not b.fault and not b.unsettled and g.r.state["phase"] == "in", (b.fault, g.r.state.get("phase"))
+    assert g.open_lots() == 6
+    sym = failed[0]
+    at_kotak = [r for r in g.k.orders.values() if r["trdSym"] == sym]
+    assert len(at_kotak) == 1 and at_kotak[0]["ordSt"] == "complete"      # one real order, filled once
+    o = next(o for o in b.orders if o.get("not_sent"))
+    assert o["status"] == "REJECTED" and "not sent" in o["reason"]
+
+
+def test_read_timeout_is_never_resent(universe, monkeypatch):
+    """The careful path stays: the order went out, the reply did not come back -> looked for, never re-sent."""
+    monkeypatch.setattr(LV, "LOST_WAIT_S", 0.2)
+    g = Rig(universe)
+    assert g.eng.start(B)["ok"]
+    real, n = g.k.place_order, {"n": 0}
+
+    def place_order(**kw):
+        r = real(**kw)                                      # Kotak TOOK it (and filled it) ...
+        if kw["transaction_type"] == "B" and not n["n"]:
+            n["n"] += 1
+            return {"error": _ApiExc(READ_TO)}              # ... but the reply was lost
+        return r
+    g.k.place_order = place_order
+    c = next(p for p in g.r.book.positions.values() if p.lots and p.kind == "CE")
+    con = g.u.by_key[c.key]
+    out = g.r.book.order(con, "BUY", 1, "buy back")
+    buys = [kw for t, kw in g.k.calls if t == "place" and kw["transaction_type"] == "B" and kw["trading_symbol"] == con.symbol]
+    assert len(buys) == 1, f"re-sent after a read timeout: {len(buys)}"
+    assert out["ok"] and g.r.book.positions[c.key].lots == 0 and g.broker_net().get(c.key, 0) == 0
+
+
+def test_connect_timeout_every_try_fails_cleanly_without_unknowns(universe):
+    """Kotak unreachable for every try: the order is refused (nothing unknown, nothing at Kotak)."""
+    g = Rig(universe)
+    g.k.place_order = lambda **kw: {"error": _ApiExc(CONNECT_TO)}
+    r = g.r.book.order(g.m.contract(N, g.e, g.m.atm(N, g.e) + 500, "CE"), "SELL", 1, "x")
+    assert not r["ok"] and not g.r.book.unsettled and not g.k.orders
+    assert "not sent" in r["error"]
+
+
+def test_unknown_order_does_not_hold_back_exits_of_other_legs(universe):
+    """12:59:19 -> 13:00:01 on 8-Dec: the exit of three OTHER legs waited 41 s behind one unknown SELL."""
+    g = Rig(universe)
+    assert g.eng.start(B)["ok"]
+    b = g.r.book
+    held = {k for k, p in b.positions.items() if p.lots}
+    x = g.m.contract(N, g.e, g.m.atm(N, g.e) + 700, "CE")
+    assert x.key not in held
+    g.k.no_fill.add(x.symbol)
+    g.k.ignore_cancel.add(x.symbol)                         # Kotak never confirms this one
+    r = b.order(x, "SELL", 1, "add")
+    assert not r["ok"] and b.unsettled
+    n = len(g.k.orders)
+    b.exit_all("fault")
+    assert not any(b.positions[k].lots for k in held)       # every other leg bought back NOW
+    assert all(g.broker_net().get(k, 0) == 0 for k in held)
+    assert len(g.k.orders) == n + len(held)                 # nothing re-sent on the unknown contract
+    assert b.unsettled                                      # ... which still waits for Kotak's answer
+    b.fault = None                                          # even without the halt ...
+    r = b.order(g.m.contract(N, g.e, g.m.atm(N, g.e) + 800, "CE"), "SELL", 1, "new risk")
+    assert not r["ok"] and "unsettled" in r["error"]        # ... new risk still waits for the unknown order
 
 
 def test_reconnect_replay_of_old_prices_is_ignored(universe):

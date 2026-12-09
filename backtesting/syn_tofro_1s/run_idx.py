@@ -24,7 +24,11 @@ def _extra_orders(trades):
     for t in trades:
         by[t["symbol"]] = by.get(t["symbol"], 0) + 1
     return sum(max(0, n - 2) for n in by.values())
-RS.charges = lambda trades, lot, date: _orig(trades, lot, date) - 20.0 * _extra_orders(trades)
+_LAST = {}
+def _charges(trades, lot, date):
+    _LAST["exit"] = (trades[-1].get("time"), trades[-1].get("reason")) if trades else (None, None)   # owner 9-Dec: exact exit second
+    return _orig(trades, lot, date) - 20.0 * _extra_orders(trades)
+RS.charges = _charges
 # owner 8-Dec: BACKTEST-ONLY trail - once MTM reaches "_trail_arm" (at/after "_trail_from"), exit all if MTM <= "_trail_floor"
 TA, TF, TFROM = params.pop("_trail_arm", 0), params.pop("_trail_floor", 0), params.pop("_trail_from", "09:16:00")
 if TA:
@@ -61,6 +65,7 @@ for d in DAYS:
     try:
         r = RS.run_day(idx, d, lots=1, folder=BZ, rules=rules, params=p, entry=entry, exit_=exit_)
         r["stop_rs"], r["target_rs"] = p.get("mtm_stop"), p.get("profit_target")
+        r["exit_at"], r["exit_reason"] = _LAST.pop("exit", (None, None))
     except Exception as e:
         r = {"date": d, "error": repr(e)}
     r["src"] = "breeze"

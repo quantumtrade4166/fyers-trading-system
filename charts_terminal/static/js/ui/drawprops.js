@@ -14,7 +14,7 @@ const EXT_TOOLS = new Set(['trend', 'ray', 'extended', 'arrow', 'channel', 'fib'
 const LEVEL_TOOLS = new Set(['fib', 'fibext', 'fibchannel']);
 
 /** Colour + opacity picker popup. */
-export function colorPicker(anchor, { color, opacity = null, onChange, title = '' }) {
+export function colorPicker(anchor, { color, opacity = null, onChange, title = '', opacityKey = 'fillOpacity', opacityLabel = 'Fill opacity' }) {
   document.querySelectorAll('.cp-pop').forEach((x) => x._close?.());
   const m = el('div', 'cp-pop pop-menu');
   if (title) m.append(el('div', 'pm-head', title));
@@ -33,9 +33,9 @@ export function colorPicker(anchor, { color, opacity = null, onChange, title = '
   m.append(custom);
   if (opacity !== null) {
     const row = el('label', 'cp-row');
-    row.innerHTML = `<span>Fill opacity</span><input type="range" min="0" max="100" value="${Math.round(opacity * 100)}"><span class="cp-val">${Math.round(opacity * 100)}%</span>`;
+    row.innerHTML = `<span>${opacityLabel}</span><input type="range" min="0" max="100" value="${Math.round(opacity * 100)}"><span class="cp-val">${Math.round(opacity * 100)}%</span>`;
     const inp = row.querySelector('input');
-    inp.oninput = () => { row.querySelector('.cp-val').textContent = `${inp.value}%`; onChange({ fillOpacity: inp.value / 100 }); };
+    inp.oninput = () => { row.querySelector('.cp-val').textContent = `${inp.value}%`; onChange({ [opacityKey]: inp.value / 100 }); };
     m.append(row);
   }
   document.body.append(m);
@@ -73,14 +73,17 @@ export class StyleBar {
       : `<span class="sb-swatch" style="background:${esc(st.color)}"></span>`;
     sw.title = sep ? 'Border colour' : 'Colour';
     const paint = () => { sw.querySelector('span').style.background = st.color; };
+    const lineFader = !sep && !FILL_TOOLS.has(d.type) && !['text', 'pricelabel', 'fixedvp'].includes(d.type);
     sw.onclick = () => colorPicker(sw, { color: st.color, title: sep ? 'Border' : '',
-      opacity: !sep && FILL_TOOLS.has(d.type) ? (st.fillOpacity ?? 0.15) : null,
+      opacity: sep || lineFader ? (st.lineOpacity ?? 1) : FILL_TOOLS.has(d.type) ? (st.fillOpacity ?? 0.15) : null,
+      opacityKey: sep || lineFader ? 'lineOpacity' : 'fillOpacity', opacityLabel: sep || lineFader ? 'Line opacity' : 'Fill opacity',
       onChange: (p) => {
         L.mutate(d.id, (x) => {
           if (sep && p.color && !x.style.fill) x.style.fill = x.style.color;   // the background keeps its colour
           Object.assign(x.style, p);
         });
         paint();
+        sw.querySelector('span').style.opacity = st.lineOpacity ?? 1;
       } });
     if (d.type !== 'fixedvp') this.root.append(sw);
     if (sep) {
@@ -203,7 +206,9 @@ export function openSettings(L, d0) {
       }
       const sep = BG_TOOLS.has(d.type);
       const c = el('button', 'sb-btn sb-color'); c.innerHTML = `<span class="sb-swatch" style="background:${esc(st.color)}"></span>`;
-      c.onclick = () => colorPicker(c, { color: st.color, opacity: !sep && FILL_TOOLS.has(d.type) ? (st.fillOpacity ?? 0.15) : null, onChange: (p) => {
+      const lf = sep || (!FILL_TOOLS.has(d.type) && !['text', 'pricelabel'].includes(d.type));
+      c.onclick = () => colorPicker(c, { color: st.color, opacity: lf ? (st.lineOpacity ?? 1) : FILL_TOOLS.has(d.type) ? (st.fillOpacity ?? 0.15) : null,
+        opacityKey: lf ? 'lineOpacity' : 'fillOpacity', opacityLabel: lf ? 'Line opacity' : 'Fill opacity', onChange: (p) => {
         if (sep && p.color && !st.fill) st.fill = st.color;
         Object.assign(st, p); c.firstChild.style.background = st.color;
       } });

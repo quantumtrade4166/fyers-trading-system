@@ -15,7 +15,8 @@ const TIME_ZONES = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233];
 const GANN = [[1, 8], [1, 4], [1, 3], [1, 2], [1, 1], [2, 1], [3, 1], [4, 1], [8, 1]];
 
 function stroke(ctx, d, sel, w = d.style.width) {
-  ctx.strokeStyle = d.style.color;
+  const o = d.style.lineOpacity;
+  ctx.strokeStyle = o === undefined || o >= 1 ? d.style.color : withAlpha(d.style.color, o);
   ctx.lineWidth = w;
   setDash(ctx, d.style.dash, w);
 }

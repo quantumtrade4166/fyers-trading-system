@@ -68,6 +68,9 @@ POS_AFTER_FILL_S = 2.5                        # Kotak's positions lag our fill: 
 EXIT_RETRY_S = 3.0
 NO_REPLY_GIVE_UP_S = 60.0                     # a sent order with no reply and not in Kotak's book -> never placed
 LOST_WAIT_S = 10.0                            # an order with no clear reply: keep looking for it in Kotak's book
+WARM_CONNS = 4                                # 8-Dec: connections to Kotak's order host kept open (4 legs at once)
+WARM_EVERY_S = 20.0
+MARGIN_HOLD_S = 60.0                          # 9-Dec: after a margin rejection, new sells wait this long (no spam)
 
 _OID_KEYS = ("nOrdNo", "orderId", "order_id", "OrderNumber", "orderNumber", "ordNo")
 _MARGIN_WORDS = ("margin", "insufficient", "shortfall", "rms reject", "exposure", "limit exceeded", "pwr reject")
@@ -184,6 +187,21 @@ def is_timeout(text) -> bool:
     return any(w in t for w in _UNCLEAR)
 
 
+_NOT_SENT = ("connecttimeout", "connect timeout=", "nameresolutionerror", "getaddrinfo failed",
+             "failed to establish a new connection", "name or service not known", "connectionrefusederror")
+
+
+def not_sent(text) -> bool:
+    """8-Dec-2026 12:59: SELL 25900 PE got "ApiException: ConnectTimeout" - the VPS never even opened a
+    connection to Kotak (a lost SYN, ~3-7% on this provider's path), so not one byte of the order left us. The
+    book took it as "maybe placed", went UNSETTLED and ran exit-all (-Rs 20,618). Only these CONNECT-phase errors
+    prove the order never left: requests' ConnectTimeout (urllib3 ConnectTimeoutError - TCP connect only; a slow
+    TLS handshake is a ReadTimeout and stays UNKNOWN), DNS failure, connection refused. Anything after the
+    connection is open (read timeout, reset, aborted, 502/504) stays UNKNOWN and is never re-sent blind."""
+    t = str(text or "").lower()
+    return any(w in t for w in _NOT_SENT)
+
+
 def is_margin(text) -> bool:
     t = str(text or "").lower()
     return any(w in t for w in _MARGIN_WORDS)
@@ -253,6 +271,26 @@ class Account:
         self._last_relogin = 0.0
         if start:
             threading.Thread(target=self._loop, daemon=True, name="CepeLiveAccount").start()
+            if client is None:
+                threading.Thread(target=self._warm_loop, daemon=True, name="CepeKotakWarm").start()
+
+    def _warm_loop(self):
+        """8-Dec-2026: an order that must open a NEW connection to Kotak pays a TCP handshake, and on this VPS
+        ~3-7% of those lose their first packet (+1 s, or a ConnectTimeout). The 4 legs of an entry / exit go in
+        parallel, so keep WARM_CONNS connections to the order host open and every order reuses one. The host is
+        learnt from the first order (fastrest only warms hosts that took a POST)."""
+        from live_trading_options.mcx_terminal import fastrest
+        while True:
+            try:
+                if not fastrest._hosts:              # before the day's first order: learn the order host from the SDK
+                    cl = self.client()
+                    cfg = getattr(cl, "configuration", None) or getattr(getattr(cl, "api_client", None), "configuration", None)
+                    if cfg is not None:
+                        fastrest._note_host(cfg.get_url_details("place_order"))
+                fastrest.warm(WARM_CONNS)
+            except Exception:
+                log.exception("warm Kotak connections")
+            time.sleep(WARM_EVERY_S)
 
     def client(self):
         return self._client_override or self.sessions.get().client
@@ -416,6 +454,8 @@ class KotakLiveBook(PaperBook):
         self.last_exit_try = 0.0
         self.last_fill_ts: dict = {}        # key -> time of our last fill (positions lag behind it)
         self.margin_before = None           # account MarginUsed just before this book's entry
+        self.margin_hold_until = 0.0        # 9-Dec: new sells paused until then after a Kotak margin rejection
+        self.margin_reject = None           # {"time", "symbol", "error"} of the last margin rejection (screen)
         self.carried: list = []             # positions carried in from an earlier day (shown as an alarm)
         self._seq = 0
         self._olock = threading.RLock()     # one order sequence at a time
@@ -629,6 +669,10 @@ class KotakLiveBook(PaperBook):
         err, oid = resp_error(r), extract_oid(r)
         if oid and not err:
             o.update(oid=oid, status="OPEN")
+        elif not oid and err and not_sent(err):
+            # 8-Dec fix: provably never reached Kotak -> a plain refusal; _execute sends the next try at once
+            o.update(status="REJECTED", not_sent=True,
+                     reason=f"not sent - could not connect to Kotak ({err[:90]}) - re-sending")
         elif not oid and (not err or is_timeout(err)):
             # 25-Nov fix: "time out" / no order id = UNKNOWN (Kotak may well have taken it) - stays SENDING and
             # is looked for in Kotak's order book; nothing is re-sent until it is found or proven absent
@@ -808,10 +852,19 @@ class KotakLiveBook(PaperBook):
                 return {"ok": False, "error": f"refused: book halted - {self.fault}"}
             if not self.ctx.control.armed(self.name):
                 return {"ok": False, "error": "refused: LIVE is not armed"}
+            if time.time() < self.margin_hold_until:
+                return {"ok": False, "margin": True,
+                        "error": f"refused: Kotak rejected for margin at {(self.margin_reject or {}).get('time')}"
+                                 f" - new sells paused {self.margin_hold_until - time.time():.0f}s more"}
         if self.unsettled:
             self._settle()
-            if self.unsettled:
-                return {"ok": False, "error": f"refused: {len(self.unsettled)} unsettled order(s) at Kotak - waiting for their final state"}
+            # 8-Dec-2026 12:59: one unknown SELL 25900 PE held back the exit of three OTHER legs for 41 s. A
+            # closing order on a contract with no unknown order cannot double anything -> it goes now. New risk
+            # (or anything on the unknown order's own contract) still waits for Kotak's answer.
+            same = [o for o in self.unsettled.values() if o.get("key") == c.key]
+            if same or (self.unsettled and not reduces):
+                return {"ok": False, "error": f"refused: {len(self.unsettled)} unsettled order(s) at Kotak"
+                                              f"{' on ' + c.symbol if same else ''} - waiting for their final state"}
         units = int(round(lots * c.lot))
         if reduces:
             held = self.account.short_held(c.key, after_ts=self.last_fill_ts.get(c.key, 0) + POS_AFTER_FILL_S) \
@@ -832,6 +885,17 @@ class KotakLiveBook(PaperBook):
         filled, avg, err, info = self._execute(c, side, units, reason, fast)
         if err or filled < units:
             msg = f"{side} {c.symbol}: {filled}/{units} filled - {err or 'not filled'}"
+            if not reduces and str(err or "").startswith("MARGIN:"):
+                # owner 9-Dec-2026: "when I deploy lots and Kotak rejects for margin, the algo should not square off
+                # everything". A refused NEW sell changes nothing at Kotak: no fault, no exit-all. The book keeps
+                # what it holds (any part that did fill is booked); the strategy undoes its own half-done step.
+                self.margin_hold_until = time.time() + MARGIN_HOLD_S
+                self.margin_reject = {"time": dt.datetime.now(IST).strftime("%H:%M:%S"), "symbol": c.symbol,
+                                      "error": msg[:300]}
+                log.error("%s LIVE MARGIN REJECT (positions kept, no exit) %s", self.name, msg)
+                with self.lock:
+                    self._save(None)
+                return {"ok": False, "margin": True, "error": msg, "filled_units": filled, "price": avg, **info}
             self.fault = self.fault or msg
             log.error("%s LIVE ORDER FAILED %s", self.name, msg)
             with self.lock:
@@ -956,6 +1020,7 @@ class KotakLiveBook(PaperBook):
         lat = [o.get("ms_ack") for o in self.orders if o.get("ms_ack") is not None][-50:]
         return {"armed": self.ctx.control.armed(self.name), "fault": self.fault, "pending_exit": self.pending_exit,
                 "unsettled": len(self.unsettled), "carried": self.carried, "orders": len(self.orders),
+                "margin_reject": self.margin_reject,
                 "orders_recent": recent, "book_margin": book_m, "margin_before": self.margin_before,
                 "charges_est": self.charges(), "ack_ms_median": sorted(lat)[len(lat) // 2] if lat else None,
                 "account": acct}
