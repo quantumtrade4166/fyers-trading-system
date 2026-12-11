@@ -333,6 +333,7 @@ class SynToFro(CePeImbalance):
             return False
         if self._fail == "order":
             ctx.state["resize_to"] = ctx.state["reshape_target"] = None
+            self.balance_guard(ctx, why=why)               # 11-Dec: a re-size that failed part-way: CE = PE at once
         return False
 
     def after_failed_step(self, ctx, before, ops, reason, atm):
@@ -382,7 +383,10 @@ class SynToFro(CePeImbalance):
         if not e:
             return False
         kind, need, ops = ("CE" if e > 0 else "PE"), abs(e), []
-        for k in sorted(legs[kind], reverse=(kind == "CE")):         # farthest from the money first
+        held = getattr(ctx.book, "held", None)
+        order = sorted(legs[kind], reverse=(kind == "CE"))            # farthest from the money first ...
+        stuck = [k for k in order if held and held(getattr(ctx.contract(k, kind), "key", None), "BUY") > 0]
+        for k in [k for k in order if k not in stuck] + stuck:        # ... a contract whose buy just failed last
             take = min(need, legs[kind][k])
             ops.append((kind, k, "BUY", take))
             need -= take
@@ -475,6 +479,8 @@ class SynToFro(CePeImbalance):
                     left = None
                 ctx.state["entry_left"] = left if ctx.state.get("phase") == "in" else None
                 ctx.state["entry_left_atm"] = atm
+                if getattr(self, "_fail", None) == "order" and ctx.state.get("phase") == "in":
+                    self.balance_guard(ctx, why=tag)       # 11-Dec: a pair half-sold (not margin): CE = PE at once
                 return False
             if ctx.state.get("phase") != "in":
                 ctx.state["phase"] = "in"

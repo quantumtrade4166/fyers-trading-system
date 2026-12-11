@@ -77,6 +77,8 @@ LOST_WAIT_S = 10.0                            # an order with no clear reply: ke
 WARM_CONNS = 4                                # 8-Dec: connections to Kotak's order host kept open (4 legs at once)
 WARM_EVERY_S = 20.0
 MARGIN_HOLD_S = 5.0                           # after a margin rejection, new sells wait this long (no spam);
+SELL_FAIL_HOLD_S = 30.0                       # 11-Dec: a NEW sell that failed (not margin): that contract waits this long
+BUY_FAIL_HOLD_S = 2.0                         # 11-Dec: a buy-back that failed: tried again after this (never a halt)
                                               # 10-Dec: 60 -> 5 s, the Synthetic books re-size to fewer lots at once
 
 _OID_KEYS = ("nOrdNo", "orderId", "order_id", "OrderNumber", "orderNumber", "ordNo")
@@ -463,6 +465,8 @@ class KotakLiveBook(PaperBook):
         self.margin_before = None           # account MarginUsed just before this book's entry
         self.margin_hold_until = 0.0        # 9-Dec: new sells paused until then after a Kotak margin rejection
         self.margin_reject = None           # {"time", "symbol", "error"} of the last margin rejection (screen)
+        self.order_hold: dict = {}          # 11-Dec: key -> (until, side, why) after a failed non-margin order
+        self.soft_fail = None               # 11-Dec: last failed order that did NOT halt the book (screen)
         self.kill = None                    # 10-Dec: MTM max loss hit -> no new sells until the owner's Start
         self.carried: list = []             # positions carried in from an earlier day (shown as an alarm)
         self._seq = 0
@@ -870,6 +874,10 @@ class KotakLiveBook(PaperBook):
                 return {"ok": False, "error": f"refused: book halted - {self.fault}"}
             if not self.ctx.control.armed(self.name):
                 return {"ok": False, "error": "refused: LIVE is not armed"}
+            h = self.order_hold.get(c.key)
+            if h and time.time() < h[0] and h[1] == "SELL":
+                return {"ok": False, "held": True,
+                        "error": f"refused: SELL {c.symbol} failed {h[2][:80]} - tried again in {h[0] - time.time():.0f}s"}
             if time.time() < self.margin_hold_until:
                 return {"ok": False, "margin": True,
                         "error": f"refused: Kotak rejected for margin at {(self.margin_reject or {}).get('time')}"
@@ -919,6 +927,20 @@ class KotakLiveBook(PaperBook):
                 with self.lock:
                     self._save(None)
                 return {"ok": False, "margin": True, "error": msg, "filled_units": filled, "price": avg, **info}
+            if "_SYN" in self.name and not str(err or "").startswith("UNSETTLED"):     # books with the balance guard
+                # owner 11-Dec-2026: "I don't want such disasters again". A sell that would not fill / a price-band
+                # refusal / a part fill that never completed / a buy-back that would not fill changed nothing we do
+                # not know: Kotak's state is CONFIRMED (whatever filled is booked). No halt, no exit-all - the
+                # strategy keeps CE = PE (balance guard) and the contract waits a little before it is tried again.
+                # Only an UNSETTLED order (Kotak's state unknown) still halts the book.
+                hold = SELL_FAIL_HOLD_S if side == "SELL" else BUY_FAIL_HOLD_S
+                self.order_hold[c.key] = (time.time() + hold, side, msg[:200])
+                self.soft_fail = {"time": dt.datetime.now(IST).strftime("%H:%M:%S"), "symbol": c.symbol,
+                                  "side": side, "error": msg[:300]}
+                log.error("%s LIVE ORDER FAILED (no halt, %s retried after %.0fs) %s", self.name, c.symbol, hold, msg)
+                with self.lock:
+                    self._save(None)
+                return {"ok": False, "soft": True, "error": msg, "filled_units": filled, "price": avg, **info}
             self.fault = self.fault or msg
             log.error("%s LIVE ORDER FAILED %s", self.name, msg)
             with self.lock:
@@ -931,6 +953,14 @@ class KotakLiveBook(PaperBook):
                 "ask": q.ask if q else None, "reason": reason, "live": True, **info}
 
     # ── exits: all legs at once, retried until Kotak is flat ────────────────
+    def held(self, key, side) -> float:
+        """Seconds a contract still waits after a failed order on that side (0 = free). Buy-backs wait only
+        BUY_FAIL_HOLD_S; exits never wait (exit_all does not ask)."""
+        h = self.order_hold.get(key)
+        if not h or h[1] != side:
+            return 0.0
+        return max(0.0, h[0] - time.time())
+
     def margin_check(self, sells, ctx):
         """Owner 27-Nov: before NEW sells (entry / more strikes / more lots / reshape) - margin short -> (False,
         why): the orders are skipped and the screen warns. Need = Kotak's naked 1-lot margin x ALL new CE + PE sell
@@ -1043,7 +1073,7 @@ class KotakLiveBook(PaperBook):
         lat = [o.get("ms_ack") for o in self.orders if o.get("ms_ack") is not None][-50:]
         return {"armed": self.ctx.control.armed(self.name), "fault": self.fault, "pending_exit": self.pending_exit,
                 "unsettled": len(self.unsettled), "carried": self.carried, "orders": len(self.orders),
-                "margin_reject": self.margin_reject, "kill": self.kill,
+                "margin_reject": self.margin_reject, "kill": self.kill, "soft_fail": self.soft_fail,
                 "orders_recent": recent, "book_margin": book_m, "margin_before": self.margin_before,
                 "charges_est": self.charges(), "ack_ms_median": sorted(lat)[len(lat) // 2] if lat else None,
                 "account": acct}

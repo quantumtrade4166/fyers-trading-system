@@ -322,6 +322,30 @@ class CePeImbalance(Strategy):
                 else:
                     keep.append(o)
             if cheap:
+                if {o[0] for o in ops if o[2] == "SELL"} == {"CE", "PE"}:
+                    # owner 11-Dec: a two-sided add (entry pair / more lots / more strikes) never sells one side
+                    # alone - a sell skipped for being cheap skips the same lots on the other side
+                    # (10-Dec 15:09:40: 83800 PE skipped, 84000 CE x 11 still sent)
+                    gone = {"CE": 0, "PE": 0}
+                    for o in ops:
+                        if o[2] == "SELL" and o not in keep:
+                            gone[o[0]] += o[3]
+                    net = gone["PE"] - gone["CE"]
+                    cut_kind, need = ("CE", net) if net > 0 else ("PE", -net)
+                    if need:
+                        sells = sorted((o for o in keep if o[0] == cut_kind and o[2] == "SELL"),
+                                       key=lambda o: o[1], reverse=(cut_kind == "CE"))   # farthest first
+                        for o in sells:
+                            if need <= 0:
+                                break
+                            take = min(need, o[3])
+                            i = keep.index(o)
+                            if take >= o[3]:
+                                keep.pop(i)
+                            else:
+                                keep[i] = (o[0], o[1], o[2], o[3] - take)
+                            cheap.append(f"{o[1]:g} {o[0]} x{take:g} (to match)")
+                            need -= take
                 if not keep:
                     self.blocked(ctx, f"{reason}: not sold - below leg exit {lb:g} ({', '.join(cheap)})", key="leg floor")
                     self._fail = "cheap"
@@ -345,6 +369,18 @@ class CePeImbalance(Strategy):
         before = ctx.book.imbalance()["pct"]
         fills, sold = [], []
         self._margin = self._margin_paused = False
+        held = getattr(ctx.book, "held", None)
+        if held:
+            wait = [(c, side, held(c.key, side)) for c, side, _ in cs]
+            wait = [w for w in wait if w[2] > 0]
+            if wait:
+                # 11-Dec: an order on this contract just failed - the whole step waits (a roll never buys its old
+                # leg while its new leg cannot be sold)
+                c, side, sec = wait[0]
+                self._fail = "held"
+                self.blocked(ctx, f"{reason}: held - {side} {c.symbol} failed just now, tried again in {sec:.0f}s",
+                             key=f"held {c.key} {side}")
+                return False
         hold = float(getattr(ctx.book, "margin_hold_until", 0) or 0)
         if hold > time.time() and any(side == "SELL" for _, side, _ in cs):
             # owner 10-Dec 14:57:51: inside the margin pause a roll still BOUGHT its old leg, then its sell was
