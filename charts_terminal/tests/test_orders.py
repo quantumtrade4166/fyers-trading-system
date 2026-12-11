@@ -198,6 +198,8 @@ def test_payoff_js():
     assert o["ssUnl"] == [False, True] and o["ssToday0"] == 0
     assert o["bc"] == [7800, -5200, False, False, 25980]
     assert "no price" in o["miss"]
+    assert abs(o["posToday"] - 1202.5) <= 1 and o["posMax"] == 11602.5     # open positions: from avg, IV from price now
+    assert o["fut"] == [3250, -5122]
 
 
 def test_drawing_trading_clock_js():

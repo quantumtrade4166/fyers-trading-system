@@ -322,9 +322,100 @@ class SynToFro(CePeImbalance):
             ctx.state["resize_to"] = ctx.state["reshape_target"] = None
             ctx.state["shape"] = sh
             return True
+        if getattr(self, "_margin_paused", False):
+            return False                                   # sells paused a few seconds: same re-size next tick
+        if getattr(self, "_margin", False):
+            n = self.margin_scale(ctx, why)                # Kotak margin short -> fewer lots on every strike
+            ctx.state["reshape_target"] = None
+            ctx.state["resize_to"] = n
+            if n:                                          # owner 10-Dec: "it should be instant" - same moment,
+                return self.resize(ctx, n, atm)            # not next tick (ends: lots fall every time, min 1)
+            return False
         if self._fail == "order":
             ctx.state["resize_to"] = ctx.state["reshape_target"] = None
         return False
+
+    def after_failed_step(self, ctx, before, ops, reason, atm):
+        """Owner 10-Dec-2026 (SENSEX Premium live 14:57:50): a roll bought back its old call, Kotak refused the new
+        call for margin, the code kept the rest -> 0 calls, 24 lots of puts. Now, at once in the same moment:
+        margin -> fewer lots on EVERY strike of the book the roll was making (CE = PE), down to 1 lot; whatever is
+        still uneven after that (margin at 1 lot, any other failed order) -> the balance guard buys back the extra."""
+        if getattr(self, "_margin_paused", False):
+            return                                         # the whole step waited: nothing was sent
+        if getattr(self, "_margin", False):
+            self.margin_rebuild(ctx, self.apply_ops(before, ops), reason, atm)
+        self.balance_guard(ctx, why=reason)
+
+    def margin_rebuild(self, ctx, want, reason, atm, depth=0):
+        n = self.margin_scale(ctx, reason)
+        if not n:
+            return False
+        target = {k: {s: n for s in want[k]} for k in ("CE", "PE")}
+        ops = self.op_to(self.legs(ctx), target)
+        if not ops:
+            return True
+        centre = (min(want["CE"]) + max(want["PE"])) / 2 if want["CE"] and want["PE"] else atm
+        buys = self.paired([o for o in ops if o[2] == "BUY"], centre)
+        sells = self.paired([o for o in ops if o[2] == "SELL"], centre)
+        self._fail = None
+        if self.execute(ctx, buys + sells, f"margin re-size -> {n} lots on every strike (after {reason.split(' (')[0]})"):
+            return True
+        if getattr(self, "_margin", False) and not getattr(self, "_margin_paused", False) and depth < 12:
+            return self.margin_rebuild(ctx, want, reason, atm, depth + 1)
+        return False
+
+    def balance_guard(self, ctx, why="check"):
+        """Owner 10-Dec-2026: the book must never be left one-sided. Calls minus puts (lots) may change only through
+        a step that FINISHED (entry pair, roll, re-size, leg exit - recorded in state 'side_diff'). If the book differs
+        from that (a step failed part-way, whatever the reason), buy back the extra lots on the heavier side at once,
+        farthest strike first. Buys only: they never need margin. -> True if it sent orders."""
+        legs = self.legs(ctx)
+        d = self.side_diff(legs)
+        if not legs["CE"] and not legs["PE"]:
+            ctx.state["side_diff"] = None
+            return False
+        ok = ctx.state.get("side_diff")
+        if ok is None:                                       # first look (a book from before this rule): as it is
+            ctx.state["side_diff"] = d
+            return False
+        e = d - ok
+        if not e:
+            return False
+        kind, need, ops = ("CE" if e > 0 else "PE"), abs(e), []
+        for k in sorted(legs[kind], reverse=(kind == "CE")):         # farthest from the money first
+            take = min(need, legs[kind][k])
+            ops.append((kind, k, "BUY", take))
+            need -= take
+            if need <= 0:
+                break
+        ce, pe = sum(legs["CE"].values()), sum(legs["PE"].values())
+        ctx.log("balance_guard", ce=ce, pe=pe, expected_diff=ok, why=why,
+                buy=[f"{o[3]:g} {o[1]:g} {o[0]}" for o in ops])
+        self._fail = None
+        self.execute(ctx, ops, f"balance guard: calls {ce:g} vs puts {pe:g} lots - buying back {abs(e):g} {kind}")
+        return True
+
+    def margin_scale(self, ctx, why):
+        """Owner 10-Dec-2026: "if margin error comes, reduce the lots and deploy, keep the book always balanced with
+        equal lots on both sides and keep adjusting normally". -> the new lots for EVERY strike (or None = cannot go
+        lower). Kotak carried ~P lots a side when it refused the next sell -> P / strikes, always below the lots it
+        was trying; the re-size (buy-backs first) then the next ticks put the full shape on at that size. Another
+        refusal goes lower again, down to 1 lot."""
+        try_lots = int(ctx.state.get("resize_to") or 0) or max(1, int(ctx.params.get("lots") or 1))
+        strikes = max(1, int(self.want_shape(ctx)["strikes"]))
+        peak = float(getattr(self, "_margin_peak", 0) or 0)
+        n = int(peak // strikes) if peak >= strikes else try_lots // 2
+        n = min(try_lots - 1, max(1, n))
+        if try_lots <= 1 or n >= try_lots:                                  # already at 1 lot: keep what the book holds
+            ctx.log("margin_floor", why=why, lots=try_lots)
+            self.blocked(ctx, f"Kotak margin short even at {try_lots} lot - book kept as it is", key="margin floor")
+            return None
+        ctx.params["lots"] = n
+        if hasattr(ctx.book, "margin_hold_until"):        # a SMALLER size goes at once: no pause, no spam risk
+            ctx.book.margin_hold_until = 0.0
+        ctx.log("lots_reduced", frm=try_lots, to=n, why="Kotak margin short: " + why, carried_per_side=peak)
+        self.blocked(ctx, f"Kotak margin short - lots reduced {try_lots} -> {n} on every strike", key="margin lots")
+        return n
 
     def entry(self, ctx, atm):
         if ctx.state.get("phase") == "wait_entry":
@@ -366,6 +457,22 @@ class SynToFro(CePeImbalance):
             tag = f"{label} [{i + 1}/{len(pairs)}]" if len(pairs) > 1 else label
             if not self.execute(ctx, pairs[i], tag):
                 left = [list(o) for pr in pairs[i:] for o in pr]
+                if getattr(self, "_margin", False) and not getattr(self, "_margin_paused", False):
+                    # owner 10-Dec: Kotak margin short -> fewer lots on EVERY strike, CE = PE. In trade: the pairs
+                    # already sold are re-sized and the missing ones added (the resize path); still flat: the
+                    # entry simply goes again next tick at the new size. Never the same size retried.
+                    n = self.margin_scale(ctx, tag)
+                    if ctx.state.get("phase") == "in":
+                        if n:                              # instant: re-size the pairs held + add the rest now
+                            ctx.state["resize_to"], ctx.state["reshape_target"] = n, None
+                            ctx.state["entry_left"] = None
+                            return self.resize(ctx, n, atm)
+                        ctx.log("entry_cut", why="Kotak margin short at 1 lot",
+                                left=[f"{o[0]} {o[1]:g}" for o in left])
+                    elif n:                                # still flat: the whole entry again, smaller, now
+                        ctx.state["entry_left"] = None
+                        return self._place_entry(ctx, self.current_atm(ctx) or atm)
+                    left = None
                 ctx.state["entry_left"] = left if ctx.state.get("phase") == "in" else None
                 ctx.state["entry_left_atm"] = atm
                 return False
@@ -392,6 +499,11 @@ class SynToFro(CePeImbalance):
             ctx.state["phase"] = "done"
             ctx.state["blocked"] = f"exit time {et.strftime('%H:%M:%S')} reached - done for the day"
             ctx.log("exit_time", time=et.strftime("%H:%M:%S"), mtm=ctx.book.mtm()["total"], exits=len(out))
+            ctx.save()
+            return
+        if ph == "in" and ctx.in_session() and self.risk_exit(ctx):   # 10-Dec: stops come before EVERYTHING
+            return
+        if ph == "in" and ctx.in_session() and self.balance_guard(ctx):  # 10-Dec: CE = PE before any new move
             ctx.save()
             return
         if ph == "in" and ctx.state.get("entry_left") and ctx.in_session():   # finish an interrupted entry first

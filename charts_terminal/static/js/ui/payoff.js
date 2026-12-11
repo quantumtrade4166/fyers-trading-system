@@ -56,7 +56,11 @@ export function payoff(legs, spot, nowMs = Date.now(), n = 201) {
   const T1 = yearsTo(exp1, nowMs);
   const L = legs.map((l) => {
     const T = yearsTo(l.expiry, nowMs);
-    return { ...l, sgn: l.side === 'B' ? 1 : -1, T, iv: impliedVol(l.kind, l.entry, spot, l.strike, T) };
+    // entry = what the leg cost (P&L is measured from it); mark = its price now, when it differs from entry
+    // (an open position): implied volatility and a future's basis come from the price now.
+    const now = l.mark > 0 ? l.mark : l.entry;
+    return { ...l, sgn: l.side === 'B' ? 1 : -1, T, iv: impliedVol(l.kind, now, spot, l.strike, T),
+      basis: l.kind === 'FUT' && l.mark > 0 ? l.mark - spot : 0 };
   });
   const noIv = L.filter((l) => l.kind !== 'FUT' && l.iv === null && l.T > 0);
   const later = L.filter((l) => l.expiry !== exp1 && l.kind !== 'FUT');
@@ -78,7 +82,7 @@ export function payoff(legs, spot, nowMs = Date.now(), n = 201) {
     for (const l of L) {
       const vE = l.expiry === exp1 || l.kind === 'FUT' ? intrinsic(l.kind, S, l.strike) : bsPrice(l.kind, S, l.strike, l.T - T1, l.iv);
       e += l.sgn * (vE - l.entry) * l.qty;
-      if (today) t += l.sgn * (bsPrice(l.kind, S, l.strike, l.T, l.iv ?? 0) - l.entry) * l.qty;
+      if (today) t += l.sgn * (bsPrice(l.kind, S, l.strike, l.T, l.iv ?? 0) + l.basis - l.entry) * l.qty;
     }
     atExp.push(e);
     if (today) today.push(t);

@@ -55,7 +55,13 @@ WAIT_FIRST_S = 2.0                            # a marketable limit on a NIFTY / 
 WAIT_RETRY_S = 3.0
 LOT_MARGIN_S = 300.0                          # 27-Nov: Kotak 1-lot SELL margin cache
 LOT_MARGIN_WAIT_S = 3.0                       # first read: wait this long for it
-WAIT_FAST_S = 0.7                             # 26-Nov: fast books (Synthetic / Premium) re-price an unfilled
+# 10-Dec-2026 (SENSEX expiry 14:00:45: SELL 84000 CE limit 102.2 vs bid 103.25 missed, then chased 98.45 -> 92.45,
+# Rs 2.6k worse than paper): fast books price the FIRST try further through the touch (the exchange still fills at the
+# best price there - the limit is only the worst we accept), trust only a <1 s old tick, re-price after 0.3 s.
+# Exits always go the fast way (a max-loss exit must fill first time).
+CUSHION_PCT_FAST = 0.03
+QUOTE_FRESH_FAST_S = 1.0
+WAIT_FAST_S = 0.3                             # 26-Nov: fast books (Synthetic / Premium) re-price an unfilled
                                               # order after this (opening rally: 3 tries x 3 s = 6 s on one leg)
 ATTEMPTS_FAST = {"SELL": 5, "BUY": 8}
 CONFIRM_S = 5.0                               # after a cancel: time to learn the order's final state
@@ -70,7 +76,8 @@ NO_REPLY_GIVE_UP_S = 60.0                     # a sent order with no reply and n
 LOST_WAIT_S = 10.0                            # an order with no clear reply: keep looking for it in Kotak's book
 WARM_CONNS = 4                                # 8-Dec: connections to Kotak's order host kept open (4 legs at once)
 WARM_EVERY_S = 20.0
-MARGIN_HOLD_S = 60.0                          # 9-Dec: after a margin rejection, new sells wait this long (no spam)
+MARGIN_HOLD_S = 5.0                           # after a margin rejection, new sells wait this long (no spam);
+                                              # 10-Dec: 60 -> 5 s, the Synthetic books re-size to fewer lots at once
 
 _OID_KEYS = ("nOrdNo", "orderId", "order_id", "OrderNumber", "orderNumber", "ordNo")
 _MARGIN_WORDS = ("margin", "insufficient", "shortfall", "rms reject", "exposure", "limit exceeded", "pwr reject")
@@ -456,6 +463,7 @@ class KotakLiveBook(PaperBook):
         self.margin_before = None           # account MarginUsed just before this book's entry
         self.margin_hold_until = 0.0        # 9-Dec: new sells paused until then after a Kotak margin rejection
         self.margin_reject = None           # {"time", "symbol", "error"} of the last margin rejection (screen)
+        self.kill = None                    # 10-Dec: MTM max loss hit -> no new sells until the owner's Start
         self.carried: list = []             # positions carried in from an earlier day (shown as an alarm)
         self._seq = 0
         self._olock = threading.RLock()     # one order sequence at a time
@@ -481,6 +489,7 @@ class KotakLiveBook(PaperBook):
                 self.margin_before = d.get("margin_before")
                 self.carried = d.get("carried") or []
                 self.last_fill_ts = d.get("last_fill_ts") or {}
+                self.kill = d.get("kill")
             except ValueError:
                 log.exception("%s live file unreadable", self.name)
                 self.fault = "live order file unreadable after restart - check Kotak by hand"
@@ -519,21 +528,25 @@ class KotakLiveBook(PaperBook):
         atomic_write(self._live_path(), json.dumps(
             {"name": self.name, "date": self.date, "orders": self.orders[-3000:], "unsettled": self.unsettled,
              "fault": self.fault, "pending_exit": self.pending_exit, "margin_before": self.margin_before,
-             "carried": self.carried, "last_fill_ts": self.last_fill_ts}, default=str))
+             "carried": self.carried, "last_fill_ts": self.last_fill_ts, "kill": self.kill}, default=str))
+
+    def persist_kill(self):
+        with self.lock:
+            self._save(None)
 
     # ── pricing ─────────────────────────────────────────────────────────────
     def fill_price(self, key, side):
         """Strategy pre-check (execute): a live two-sided quote must exist (same as paper)."""
         return super().fill_price(key, side)
 
-    def _first_price(self, c, side):
+    def _first_price(self, c, side, fast=False):
         q = self.market.quote(c.key)
-        if not q or not q.recv_ts or time.time() - q.recv_ts > QUOTE_FRESH_S:
-            return None, "no fresh tick"
+        if not q or not q.recv_ts or time.time() - q.recv_ts > (QUOTE_FRESH_FAST_S if fast else QUOTE_FRESH_S):
+            return None, "no fresh tick"                     # -> priced from Kotak's own depth instead
         ref = (q.bid if side == "SELL" else q.ask) or q.ltp
         if not ref or ref <= 0:
             return None, "no touch"
-        cush = max(CUSHION_TICKS * (c.tick or 0.05), ref * CUSHION_PCT)
+        cush = max(CUSHION_TICKS * (c.tick or 0.05), ref * (CUSHION_PCT_FAST if fast else CUSHION_PCT))
         px = ref - cush if side == "SELL" else ref + cush
         return max(round_tick(px, c.tick), c.tick or 0.05), f"tick {'bid' if side == 'SELL' else 'ask'} {ref:g}"
 
@@ -782,8 +795,11 @@ class KotakLiveBook(PaperBook):
             rem = units - filled
             if rem <= 0:
                 break
+            if self.kill and side == "SELL":                 # 10-Dec: max loss hit mid-order -> sell no more
+                err = f"abandoned: {self.kill}"
+                break
             chunk = min(rem, freeze - freeze % max(1, c.lot) or c.lot)
-            px, src = self._first_price(c, side) if a == 1 else (None, "")
+            px, src = self._first_price(c, side, fast) if a == 1 else (None, "")
             if px is None:
                 px, src = self._depth_price(c, side, chunk, a)
             if px is None:
@@ -848,6 +864,8 @@ class KotakLiveBook(PaperBook):
         if not reduces:
             if side == "BUY":
                 return {"ok": False, "error": f"refused: BUY {lots:g} {c.symbol} would open a LONG (book holds {cur:g})"}
+            if self.kill:
+                return {"ok": False, "error": f"refused: {self.kill} - no new sells until Start"}
             if self.fault:
                 return {"ok": False, "error": f"refused: book halted - {self.fault}"}
             if not self.ctx.control.armed(self.name):
@@ -885,6 +903,11 @@ class KotakLiveBook(PaperBook):
         filled, avg, err, info = self._execute(c, side, units, reason, fast)
         if err or filled < units:
             msg = f"{side} {c.symbol}: {filled}/{units} filled - {err or 'not filled'}"
+            if not reduces and self.kill and str(err or "").startswith("abandoned:"):
+                log.error("%s LIVE SELL ABANDONED (max loss hit) %s", self.name, msg)    # the exit follows; no fault
+                with self.lock:
+                    self._save(None)
+                return {"ok": False, "error": msg, "filled_units": filled, "price": avg, **info}
             if not reduces and str(err or "").startswith("MARGIN:"):
                 # owner 9-Dec-2026: "when I deploy lots and Kotak rejects for margin, the algo should not square off
                 # everything". A refused NEW sell changes nothing at Kotak: no fault, no exit-all. The book keeps
@@ -948,7 +971,7 @@ class KotakLiveBook(PaperBook):
                     legs.append(None)
                     continue
                 legs.append((c, "BUY" if p.lots < 0 else "SELL", abs(p.lots)))
-            futs = [self._pool.submit(self._order, *leg, reason) if leg else None for leg in legs]
+            futs = [self._pool.submit(self._order, *leg, reason, True) if leg else None for leg in legs]   # fast
             out = []
             for f in futs:
                 try:
@@ -1020,7 +1043,7 @@ class KotakLiveBook(PaperBook):
         lat = [o.get("ms_ack") for o in self.orders if o.get("ms_ack") is not None][-50:]
         return {"armed": self.ctx.control.armed(self.name), "fault": self.fault, "pending_exit": self.pending_exit,
                 "unsettled": len(self.unsettled), "carried": self.carried, "orders": len(self.orders),
-                "margin_reject": self.margin_reject,
+                "margin_reject": self.margin_reject, "kill": self.kill,
                 "orders_recent": recent, "book_margin": book_m, "margin_before": self.margin_before,
                 "charges_est": self.charges(), "ack_ms_median": sorted(lat)[len(lat) // 2] if lat else None,
                 "account": acct}

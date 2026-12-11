@@ -34,6 +34,18 @@ def _ok(r) -> bool:
     return isinstance(r, dict) and not r.get("error") and not r.get("Error Message")
 
 
+def allow_nse_commodity():
+    """9-Dec-2026: the Kotak SDK (neo_api_client 2.0.0) checks exchange_segment against a fixed list that
+    has no "nse_com" (NSE commodities: NSE CRUDE, NSE GOLD) and refused every such order on the PC side with
+    "Invalid exchange segment" - nothing ever reached Kotak. Kotak itself uses nse_com (scrip master, order
+    book, feed segment 4). Add it to the SDK's list (the validator holds the same list object) and its
+    name map (place / modify / margin all translate through it)."""
+    from neo_api_client import settings as S
+    if "nse_com" not in S.exchange_segment_allowed_values:
+        S.exchange_segment_allowed_values.append("nse_com")
+    S.exchange_segment.setdefault("nse_com", "nse_com")
+
+
 def login() -> Session:
     import pyotp
     from dotenv import load_dotenv
@@ -41,6 +53,7 @@ def login() -> Session:
 
     from live_trading_options.mcx_terminal import fastrest
     fastrest.install()                       # keep-alive + timeouts for every Kotak REST call in this process
+    allow_nse_commodity()
     load_dotenv(C.ROOT / "deployment" / ".env")
     cr = {k: (os.getenv(k + C.ENV_SUFFIX) or "").strip() for k in _REQUIRED}
     missing = [k + C.ENV_SUFFIX for k, v in cr.items() if not v]

@@ -316,6 +316,10 @@ class Engine:
         self.live_locks = {n: threading.RLock() for n in self.runners if C.is_live(n)}
         self._live_keys = {n: set() for n in self.live_locks}
         self._live_wake = {n: threading.Event() for n in self.live_locks}
+        self._risk_wake = threading.Event()             # 10-Dec: MTM max-loss watchdog (see risk_check)
+        self._risk_marks: dict = {}                     # key -> last good price (a leg's price never reads as 0)
+        self._risk_fired: dict = {}                     # book -> time of the last exit the watchdog sent
+        self._risk_threads: dict = {}
         self._live_klock = threading.Lock()
         self.live_busy: dict = {}                 # name -> time the worker began its current step
         self.live_loop_at: dict = {}              # name -> last time its worker loop went round (heartbeat)
@@ -515,6 +519,9 @@ class Engine:
                 touched.setdefault(n, []).append(k)
         if not touched:
             return
+        for n in touched:                                       # 10-Dec: max loss on EVERY tick, before any strategy
+            if n in self.live_locks:
+                self.risk_check(n)
         if self.live_async:                                     # live books: hand the keys to their worker
             for n in [n for n in touched if n in self.live_locks]:
                 with self._live_klock:
@@ -541,6 +548,10 @@ class Engine:
             r.state["auto_done"] = True                     # any start/stop today ends auto-start for today
             if r.running:
                 return {"ok": True, "note": "already running"}
+            if r.live and getattr(r.book, "kill", None):     # owner's Start clears the max-loss latch
+                r.event("stop_loss_cleared", was=r.book.kill)
+                r.book.kill = None
+                r.book.persist_kill()
             r.running, r.square_off_done = True, False
             r.state["money_base"] = r.book.mtm()["total"]  # owner 18-Nov: target / lock count from this Start
             r.state["mtm_peak"] = None
@@ -777,8 +788,108 @@ class Engine:
             finally:
                 self.live_busy.pop(n, None)
 
+    # ── MTM max-loss watchdog ────────────────────────────────────────────────────────────────────────────────
+    # Owner 10-Dec-2026 (SENSEX_SYN2_LIVE -Rs 60k on a Rs 25k stop): "MTM max loss should always fire, whatever the
+    # situation, whatever the bug". It does not depend on the strategy, its phase, running / stopped / halted, a
+    # fault, or an order in progress:
+    #   * risk_check() runs on EVERY tick batch (feed thread, before any strategy) and every 0.25 s (own thread)
+    #   * a breach latches book.kill: from that moment the book refuses every new SELL and aborts one in flight
+    #   * the exit runs on its own thread per book (never behind the strategy's worker), re-sent every 3 s until
+    #     Kotak is flat; the latch survives a restart and clears only on the owner's next Start.
+    RISK_REFIRE_S = 3.0
+
+    def risk_mtm(self, b) -> tuple:
+        """(day MTM, open?) with each leg at its newest price, or its last good one (never 0 for a missing price)."""
+        real = unreal = 0.0
+        has = False
+        with b.lock:
+            pos = list(b.positions.values())
+        for p in pos:
+            real += p.realized
+            if p.lots:
+                has = True
+                px = self.market.mark(p.key)
+                if px and px > 0:
+                    self._risk_marks[p.key] = px
+                else:
+                    px = self._risk_marks.get(p.key) or p.avg       # no price yet: at least not a made-up profit
+                unreal += (px - p.avg) * p.lots * p.unit_value
+        return real + unreal, has
+
+    def risk_check(self, n):
+        """Latch on a breach, then get the exit going: the watchdog's exit thread (live) or at once (no threads)."""
+        if self.risk_latch(n):
+            if self.live_async:
+                self._risk_wake.set()
+            else:
+                self.risk_fire(n)
+
+    def risk_latch(self, n) -> bool:
+        """-> True when the book is latched AND still holds positions (an exit is owed)."""
+        try:
+            r = self.runners.get(n)
+            if r is None or not r.live:
+                return False
+            b = r.book
+            stop = float(r.params.get("mtm_stop") or 0)
+            m, has = self.risk_mtm(b)
+            if not getattr(b, "kill", None):
+                if stop <= 0 or not has or m > -stop:
+                    return False
+                b.kill = f"MTM stop loss: {m:,.0f} <= -{stop:,.0f}"
+                log.error("%s LIVE MTM STOP (risk watchdog): MTM %.0f <= -%.0f -> no new sells, exit all", n, m, stop)
+                r.event("stop_loss", mtm=round(m, 2), stop=stop, by="risk watchdog")
+                b.persist_kill()
+            return has
+        except Exception:
+            log.exception("%s risk check", n)
+            return False
+
+    def risk_fire(self, n):
+        r = self.runners[n]
+        b = r.book
+        now = time.time()
+        if now - self._risk_fired.get(n, 0.0) < self.RISK_REFIRE_S:
+            return
+        self._risk_fired[n] = now
+        r.state["phase"] = "stopped"
+        for k in ("entry_left", "resize_to", "reshape_target"):
+            r.state[k] = None
+        r.state["blocked"] = f"{b.kill} - exiting everything (risk watchdog)"
+        try:
+            out = b.exit_all("MTM stop loss (risk watchdog)")
+            r.event("stop_loss_exit", exits=len(out), pending_exit=bool(b.pending_exit),
+                    flat=not any(p.lots for p in b.positions.values()))
+        except Exception:
+            log.exception("%s risk watchdog exit", n)
+        r.save_state()
+
+    def start_risk_watchdog(self):
+        def fire(n):
+            try:
+                self.risk_fire(n)
+            except Exception:
+                log.exception("%s risk fire", n)
+
+        def loop():
+            while not self._stop.is_set():
+                self._risk_wake.wait(0.25)
+                self._risk_wake.clear()
+                for n in list(self.live_locks):
+                    try:
+                        if self.risk_latch(n):
+                            t = self._risk_threads.get(n)
+                            if t is None or not t.is_alive():       # one exit thread per book: one stuck book
+                                t = threading.Thread(target=fire, args=(n,), daemon=True, name=f"CepeRiskExit-{n}")
+                                self._risk_threads[n] = t           # never holds up another
+                                t.start()
+                    except Exception:
+                        log.exception("%s risk watchdog", n)
+        threading.Thread(target=loop, daemon=True, name="CepeRiskWatch").start()
+
     def start_live_workers(self):
         self.live_async = True
+        self.start_risk_watchdog()
 
         def loop(n):
             wake, last = self._live_wake[n], 0.0
@@ -814,6 +925,7 @@ class Engine:
                     r.event("late_fill_exit", exits=len(out), pending_exit=bool(b.pending_exit))
                 r.save_state()
             b.retry_exit()
+            self.risk_check(n)
             o, _close, sq = session(n, trading_day(n, now))
             sq = square_off_at(n, r, sq, _close)
             if now >= sq and not r.state.get("live_eod_done") and any(p.lots for p in b.positions.values()):

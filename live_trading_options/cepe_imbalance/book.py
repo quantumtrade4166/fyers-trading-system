@@ -20,6 +20,7 @@ import os
 import threading
 import time
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from live_trading_options.cepe_imbalance import config as C
 from live_trading_options.cepe_imbalance.writer import W
@@ -49,13 +50,36 @@ def _retry(fn, what: str, tries: int = 20, wait: float = 0.05) -> bool:
     return False
 
 
+_write_locks: dict = {}
+_write_locks_guard = threading.Lock()
+
+
+def _path_lock(path) -> threading.Lock:
+    k = os.path.normcase(os.path.abspath(str(path)))
+    with _write_locks_guard:
+        lk = _write_locks.get(k)
+        if lk is None:
+            lk = _write_locks[k] = threading.Lock()
+        return lk
+
+
 def atomic_write(path, text: str) -> bool:
     """Write `text` to `path` via a temp file + replace, retrying while the target is locked.
-    Never raises on a lock: the in-memory state is the truth and the next save rewrites the file."""
+    Never raises on a lock: the in-memory state is the truth and the next save rewrites the file.
+    10-Dec-2026 15:04:41 (SENSEX_SYN2_LIVE): a settings save and the strategy's save wrote the SAME
+    '<name>.tmp' at once - one renamed it away, the other's rename raised FileNotFoundError and aborted the
+    strategy call. Now one writer per file at a time (per-path lock), and a write error is logged, never raised:
+    the next save writes the file again (orders are never held up by a disk hiccup)."""
+    path = Path(path)
     tmp = path.with_suffix(".tmp")
-    if not _retry(lambda: tmp.write_text(text, encoding="utf-8"), f"write {tmp.name}"):
-        return False
-    return _retry(lambda: os.replace(tmp, path), f"replace {path.name}")
+    with _path_lock(path):
+        try:
+            if not _retry(lambda: tmp.write_text(text, encoding="utf-8"), f"write {tmp.name}"):
+                return False
+            return _retry(lambda: os.replace(tmp, path), f"replace {path.name}")
+        except OSError as e:
+            log.warning("could not save %s: %s", path.name, e)
+            return False
 
 
 @dataclass

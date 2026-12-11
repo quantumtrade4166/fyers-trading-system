@@ -56,6 +56,14 @@ class FakeKotak:
         self.drop = {}                                # key -> units removed (closed by hand in the app)
         self.used = 0.0
         self.calls = []
+        self.max_short = None                         # 10-Dec: margin model - total short units Kotak allows
+
+    def _short_units(self):
+        net = {}
+        for r in self.orders.values():
+            q = int(r["fldQty"])
+            net[r["trdSym"]] = net.get(r["trdSym"], 0) + (q if r["trnsTp"] == "B" else -q)
+        return sum(-n for n in net.values() if n < 0)
 
     def place_order(self, **kw):
         self.calls.append(("place", kw))
@@ -66,6 +74,9 @@ class FakeKotak:
         self.orders[oid] = row
         if sym in self.reject:
             row.update(ordSt="rejected", rejRsn=self.reject[sym])
+        elif side == "S" and self.max_short is not None and self._short_units() + qty > self.max_short:
+            row.update(ordSt="rejected", rejRsn="RMS:Margin Exceeds,Cash Available:5574022.49,"
+                                                "Additional margin required:199929.35")
         elif sym not in self.no_fill:
             bid, ask = self.px[sym]
             if (side == "S" and lim <= bid) or (side == "B" and lim >= ask):
@@ -715,3 +726,50 @@ def test_margin_check_lets_orders_go_when_kotak_cannot_tell(universe):
     g.ctx.account.read_limits()
     ok, why = g.r.book.margin_check([("CE", 25600.0, "SELL", 2), ("PE", 25600.0, "SELL", 2)], g.r.ctx)
     assert ok and why == "margin unknown"
+
+
+def test_fast_first_try_goes_3pct_through_and_trusts_only_fresh_ticks(universe):
+    # 10-Dec-2026 SENSEX 14:00:45: a 1% limit missed a falling bid and the retries chased 103 -> 92
+    g = Rig(universe)
+    c = g.m.contract(N, g.e, g.m.atm(N, g.e), "CE")
+    q = g.m.quote(c.key)
+    slow, _ = g.r.book._first_price(c, "SELL")
+    fast, _ = g.r.book._first_price(c, "SELL", fast=True)
+    assert fast < slow and abs((q.bid - fast) / q.bid - LV.CUSHION_PCT_FAST) < 0.01
+    q.recv_ts = time.time() - 1.5                           # 1.5 s old: fine for slow books, not for fast ones
+    assert g.r.book._first_price(c, "SELL")[0] is not None
+    assert g.r.book._first_price(c, "SELL", fast=True) == (None, "no fresh tick")
+
+
+def test_exits_always_take_the_fast_path(universe, monkeypatch):
+    g = Rig(universe)
+    g.eng.start(B)
+    seen = []
+    real = LV.KotakLiveBook._execute
+    def spy(self, c, side, units, reason, fast=False):
+        seen.append(fast)
+        return real(self, c, side, units, reason, fast)
+    monkeypatch.setattr(LV.KotakLiveBook, "_execute", spy)
+    g.r.book.exit_all("test")
+    assert seen and all(seen) and g.open_lots() == 0
+
+
+def test_atomic_write_two_threads_same_file_never_raise(tmp_path):
+    """10-Dec-2026 15:04:41: a settings save + the strategy's save renamed the same .tmp -> FileNotFoundError."""
+    import json as _j, threading as _th
+    from live_trading_options.cepe_imbalance.book import atomic_write
+    p = tmp_path / "X_state.json"
+    errs = []
+
+    def w(n):
+        for i in range(300):
+            try:
+                assert atomic_write(p, _j.dumps({"t": n, "i": i}))
+            except Exception as e:      # noqa: BLE001
+                errs.append(e)
+    ts = [_th.Thread(target=w, args=(n,)) for n in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not errs, errs[:3]
+    assert _j.loads(p.read_text())["i"] == 299
+    assert not list(tmp_path.glob("*.tmp"))

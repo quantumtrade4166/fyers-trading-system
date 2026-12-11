@@ -88,12 +88,78 @@ function priceFeed(p, tokensOf, onUpdate) {
 }
 
 // ── basket ──────────────────────────────────────────────────────────────────
+function drawPayoffSvg(svg, pf, hoverS) {
+  if (!pf) return;
+  const { W, H, L: PL, R: PR, T: PT, B: PB } = PF;
+  const xs = pf.xs, x0 = xs[0], x1 = xs[xs.length - 1];
+  const all = [...pf.atExp, ...(pf.today || []), 0];
+  let y0 = Math.min(...all), y1 = Math.max(...all);
+  const padY = (y1 - y0) * 0.08 || 1; y0 -= padY; y1 += padY;
+  const X = (v) => PL + (v - x0) / (x1 - x0) * (W - PL - PR), Y = (v) => PT + (y1 - v) / (y1 - y0) * (H - PT - PB);
+  svg._geo = { x0, x1 };
+  const line = (ys) => ys.map((y, i) => `${i ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(y).toFixed(1)}`).join('');
+  const zero = Y(0);
+  const area = `${line(pf.atExp)}L${X(x1).toFixed(1)},${zero.toFixed(1)}L${X(x0).toFixed(1)},${zero.toFixed(1)}Z`;
+  let g = `<defs><clipPath id="pf-up${svg._uid}"><rect x="0" y="0" width="${W}" height="${zero}"/></clipPath>
+    <clipPath id="pf-dn${svg._uid}"><rect x="0" y="${zero}" width="${W}" height="${H - zero}"/></clipPath></defs>
+    <path d="${area}" class="pf-a-up" clip-path="url(#pf-up${svg._uid})"/><path d="${area}" class="pf-a-dn" clip-path="url(#pf-dn${svg._uid})"/>
+    <line x1="${PL}" x2="${W - PR}" y1="${zero}" y2="${zero}" class="pf-zero"/>`;
+  const ys = niceStep((y1 - y0) / 4), xstep = niceStep((x1 - x0) / 6);
+  for (let v = Math.ceil(y0 / ys) * ys; v <= y1; v += ys) {           // axes on round numbers (0 included)
+    g += `<line x1="${PL}" x2="${W - PR}" y1="${Y(v)}" y2="${Y(v)}" class="pf-grid"/><text x="${PL - 4}" y="${Y(v) + 3}" class="pf-ay">${compact(v)}</text>`;
+  }
+  for (let v = Math.ceil(x0 / xstep) * xstep; v <= x1; v += xstep) g += `<text x="${X(v)}" y="${H - 6}" class="pf-ax">${fmtNum(v, 0)}</text>`;
+  if (pf.today) g += `<path d="${line(pf.today)}" class="pf-today"/>`;
+  g += `<path d="${line(pf.atExp)}" class="pf-exp"/>`;
+  for (const b of pf.be) g += `<circle cx="${X(b)}" cy="${zero}" r="3" class="pf-be"/>`;
+  g += `<line x1="${X(pf.spot)}" x2="${X(pf.spot)}" y1="${PT}" y2="${H - PB}" class="pf-spot"/><text x="${X(pf.spot) + 3}" y="${PT + 9}" class="pf-spot-t">spot</text>`;
+  if (hoverS !== null && hoverS >= x0 && hoverS <= x1) {
+    const e = valueAt(xs, pf.atExp, hoverS), t = pf.today ? valueAt(xs, pf.today, hoverS) : null;
+    const hx = X(hoverS), right = hx > W * 0.6;
+    g += `<line x1="${hx}" x2="${hx}" y1="${PT}" y2="${H - PB}" class="pf-hover"/><circle cx="${hx}" cy="${Y(e)}" r="3" class="pf-dot"/>`;
+    const lines = [`${fmtNum(hoverS, 0)} (${((hoverS / pf.spot - 1) * 100).toFixed(1)}%)`, `Expiry ${e >= 0 ? '+' : '−'}₹${fmtNum(Math.abs(e), 0)}`];
+    if (t !== null) lines.push(`Today ${t >= 0 ? '+' : '−'}₹${fmtNum(Math.abs(t), 0)}`);
+    const bx = right ? hx - 136 : hx + 8;
+    g += `<rect x="${bx}" y="${PT + 14}" width="128" height="${lines.length * 14 + 8}" rx="3" class="pf-tip"/>` +
+      lines.map((s, i) => `<text x="${bx + 6}" y="${PT + 28 + i * 14}" class="pf-tip-t ${i === 1 ? (e >= 0 ? 'up' : 'dn') : i === 2 ? (t >= 0 ? 'up' : 'dn') : ''}">${esc(s)}</text>`).join('');
+  }
+  svg.innerHTML = g;
+}
+
+
+let _svgSeq = 0;
+/** Hover read-out on a payoff svg; pfOf() gives the current payoff. */
+function bindPayoffSvg(svg, pfOf, hov = { s: null }) {      // hov survives repaints (the caller keeps it)
+  svg._uid = ++_svgSeq;
+  svg.onmousemove = (e) => {
+    const r = svg.getBoundingClientRect(), g = svg._geo;
+    if (!g) return;
+    const x = (e.clientX - r.left) * (PF.W / r.width);
+    hov.s = x < PF.L || x > PF.W - PF.R ? null : g.x0 + (x - PF.L) / (PF.W - PF.L - PF.R) * (g.x1 - g.x0);
+    drawPayoffSvg(svg, pfOf(), hov.s);
+  };
+  svg.onmouseleave = () => { hov.s = null; drawPayoffSvg(svg, pfOf(), null); };
+  drawPayoffSvg(svg, pfOf(), hov.s);
+}
+const money = (v, unl) => (unl ? 'Unlimited' : `${v < 0 ? '−' : ''}₹${fmtNum(Math.abs(v), 0)}`);
+function payoffHtml(pf, todayLabel = 'Today (Black-Scholes, each leg’s own implied volatility)') {
+  return `<div class="pf-stats">
+      <div><span>Max profit</span><b class="up">${money(pf.maxProfit, pf.unlimitedProfit)}</b></div>
+      <div><span>Max loss</span><b class="dn">${money(pf.maxLoss, pf.unlimitedLoss)}</b></div>
+      <div><span>Breakeven${pf.be.length > 1 ? 's' : ''}</span><b>${pf.be.length ? pf.be.map((x) => fmtNum(x, 0)).join(' · ') : '—'}</b></div>
+      <div><span>${esc(pf.symbol || 'Spot')}</span><b title="${esc(pf.spotSrc || '')}">${fmtNum(pf.spot, 2)}</b></div></div>
+    <svg class="pf-svg" viewBox="0 0 ${PF.W} ${PF.H}" preserveAspectRatio="none"></svg>
+    <div class="pf-legend"><span class="pf-l-exp">P&amp;L at expiry ${esc(fmtExpiry(pf.expiry))}</span>${pf.today ? `<span class="pf-l-today">${todayLabel}</span>` : ''}
+      ${pf.note ? `<span class="muted">${esc(pf.note)}</span>` : ''}</div>`;
+}
+
 export function openBasket(anchor) {
   if (anchor.classList.contains('on')) { document.querySelector('.ord-panel')?._close?.(); return; }
   const p = panel(anchor, 'bk-panel', 'Basket');
   const body = p.querySelector('.op-body');
   let desk = null, busy = false, msg = null;
-  let an = null, anKey = '', anTimer = null, hoverS = null, raf = 0;
+  let an = null, anKey = '', anTimer = null, raf = 0;
+  const hov = { s: null };
   const repaint = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; paint(); }); };
   const price = priceFeed(p, () => [...legs.map((l) => l.token), ...Object.values(an?.spots || {}).map((x) => x.token)], repaint);
 
@@ -154,15 +220,7 @@ export function openBasket(anchor) {
       else {
         pf.spotSrc = q?.ltp ? 'live tick' : sp.src;
         pf.symbol = sp.symbol;
-        const money = (v, unl) => (unl ? 'Unlimited' : `${v < 0 ? '−' : ''}₹${fmtNum(Math.abs(v), 0)}`);
-        graph = `<div class="pf-stats">
-            <div><span>Max profit</span><b class="up">${money(pf.maxProfit, pf.unlimitedProfit)}</b></div>
-            <div><span>Max loss</span><b class="dn">${money(pf.maxLoss, pf.unlimitedLoss)}</b></div>
-            <div><span>Breakeven${pf.be.length > 1 ? 's' : ''}</span><b>${pf.be.length ? pf.be.map((x) => fmtNum(x, 0)).join(' · ') : '—'}</b></div>
-            <div><span>${esc(pf.symbol || 'Spot')}</span><b title="${esc(pf.spotSrc || '')}">${fmtNum(pf.spot, 2)}</b></div></div>
-          <svg class="pf-svg" viewBox="0 0 ${PF.W} ${PF.H}" preserveAspectRatio="none"></svg>
-          <div class="pf-legend"><span class="pf-l-exp">P&amp;L at expiry ${esc(fmtExpiry(pf.expiry))}</span>${pf.today ? '<span class="pf-l-today">Today (Black-Scholes, each leg\u2019s own implied volatility)</span>' : ''}
-            ${pf.note ? `<span class="muted">${esc(pf.note)}</span>` : ''}</div>`;
+        graph = payoffHtml(pf);
       }
     }
     const m = an?.margin, f = an?.funds;
@@ -175,44 +233,6 @@ export function openBasket(anchor) {
         <div class="pf-src">Margin from Kite's margin calculator (NRML, SPAN + exposure, hedge benefit included). Kotak's own figure can differ a little.</div>`;
     } else if (m) margin = `<div class="pf-margin"><span>Margin needed</span><b class="muted">—</b><i>${esc(m.msg)}</i></div>`;
     return `<div class="pf-box">${graph}${margin}</div>`;
-  }
-
-  function drawSvg(svg) {
-    if (!pf) return;
-    const { W, H, L: PL, R: PR, T: PT, B: PB } = PF;
-    const xs = pf.xs, x0 = xs[0], x1 = xs[xs.length - 1];
-    const all = [...pf.atExp, ...(pf.today || []), 0];
-    let y0 = Math.min(...all), y1 = Math.max(...all);
-    const padY = (y1 - y0) * 0.08 || 1; y0 -= padY; y1 += padY;
-    const X = (v) => PL + (v - x0) / (x1 - x0) * (W - PL - PR), Y = (v) => PT + (y1 - v) / (y1 - y0) * (H - PT - PB);
-    svg._geo = { x0, x1 };
-    const line = (ys) => ys.map((y, i) => `${i ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(y).toFixed(1)}`).join('');
-    const zero = Y(0);
-    const area = `${line(pf.atExp)}L${X(x1).toFixed(1)},${zero.toFixed(1)}L${X(x0).toFixed(1)},${zero.toFixed(1)}Z`;
-    let g = `<defs><clipPath id="pf-up"><rect x="0" y="0" width="${W}" height="${zero}"/></clipPath>
-      <clipPath id="pf-dn"><rect x="0" y="${zero}" width="${W}" height="${H - zero}"/></clipPath></defs>
-      <path d="${area}" class="pf-a-up" clip-path="url(#pf-up)"/><path d="${area}" class="pf-a-dn" clip-path="url(#pf-dn)"/>
-      <line x1="${PL}" x2="${W - PR}" y1="${zero}" y2="${zero}" class="pf-zero"/>`;
-    const ys = niceStep((y1 - y0) / 4), xstep = niceStep((x1 - x0) / 6);
-    for (let v = Math.ceil(y0 / ys) * ys; v <= y1; v += ys) {           // axes on round numbers (0 included)
-      g += `<line x1="${PL}" x2="${W - PR}" y1="${Y(v)}" y2="${Y(v)}" class="pf-grid"/><text x="${PL - 4}" y="${Y(v) + 3}" class="pf-ay">${compact(v)}</text>`;
-    }
-    for (let v = Math.ceil(x0 / xstep) * xstep; v <= x1; v += xstep) g += `<text x="${X(v)}" y="${H - 6}" class="pf-ax">${fmtNum(v, 0)}</text>`;
-    if (pf.today) g += `<path d="${line(pf.today)}" class="pf-today"/>`;
-    g += `<path d="${line(pf.atExp)}" class="pf-exp"/>`;
-    for (const b of pf.be) g += `<circle cx="${X(b)}" cy="${zero}" r="3" class="pf-be"/>`;
-    g += `<line x1="${X(pf.spot)}" x2="${X(pf.spot)}" y1="${PT}" y2="${H - PB}" class="pf-spot"/><text x="${X(pf.spot) + 3}" y="${PT + 9}" class="pf-spot-t">spot</text>`;
-    if (hoverS !== null && hoverS >= x0 && hoverS <= x1) {
-      const e = valueAt(xs, pf.atExp, hoverS), t = pf.today ? valueAt(xs, pf.today, hoverS) : null;
-      const hx = X(hoverS), right = hx > W * 0.6;
-      g += `<line x1="${hx}" x2="${hx}" y1="${PT}" y2="${H - PB}" class="pf-hover"/><circle cx="${hx}" cy="${Y(e)}" r="3" class="pf-dot"/>`;
-      const lines = [`${fmtNum(hoverS, 0)} (${((hoverS / pf.spot - 1) * 100).toFixed(1)}%)`, `Expiry ${e >= 0 ? '+' : '−'}₹${fmtNum(Math.abs(e), 0)}`];
-      if (t !== null) lines.push(`Today ${t >= 0 ? '+' : '−'}₹${fmtNum(Math.abs(t), 0)}`);
-      const bx = right ? hx - 136 : hx + 8;
-      g += `<rect x="${bx}" y="${PT + 14}" width="128" height="${lines.length * 14 + 8}" rx="3" class="pf-tip"/>` +
-        lines.map((s, i) => `<text x="${bx + 6}" y="${PT + 28 + i * 14}" class="pf-tip-t ${i === 1 ? (e >= 0 ? 'up' : 'dn') : i === 2 ? (t >= 0 ? 'up' : 'dn') : ''}">${esc(s)}</text>`).join('');
-    }
-    svg.innerHTML = g;
   }
 
   function paint() {
@@ -262,16 +282,7 @@ export function openBasket(anchor) {
       tr.querySelector('.bk-del').onclick = () => { legs.splice(+tr.dataset.i, 1); notify(); };
     });
     const svg = body.querySelector('.pf-svg');
-    if (svg) {
-      svg.onmousemove = (e) => {
-        const r = svg.getBoundingClientRect(), g = svg._geo;
-        const x = (e.clientX - r.left) * (PF.W / r.width);
-        hoverS = x < PF.L || x > PF.W - PF.R ? null : g.x0 + (x - PF.L) / (PF.W - PF.L - PF.R) * (g.x1 - g.x0);
-        drawSvg(svg);
-      };
-      svg.onmouseleave = () => { hoverS = null; drawSvg(svg); };
-      drawSvg(svg);
-    }
+    if (svg) bindPayoffSvg(svg, () => pf, hov);
     body.querySelector('.bk-clear').onclick = () => { legs.length = 0; msg = null; notify(); };
     body.querySelector('.bk-paper').onclick = () => deploy('paper');
     body.querySelector('.bk-live').onclick = () => deploy('live');
@@ -307,6 +318,87 @@ function confirmLive(list, price) {
 }
 
 // ── positions ───────────────────────────────────────────────────────────────
+/** Payoff of one instrument's open positions (Positions → Analyse). P&L is measured from the average
+ *  price, so the curves show the position's total open P&L; booked P&L of closed legs is shown apart. */
+function openPosPayoff(name, rows, book) {
+  document.querySelector('.modal-back.pp-back')?._close?.();
+  const back = el('div', 'modal-back pp-back');
+  back.innerHTML = `<div class="modal pos-payoff"><div class="modal-head"><span>${esc(name)} — payoff of ${book === 'live' ? 'live' : 'paper'} positions</span><button class="x" title="Close (Esc)">✕</button></div>
+    <div class="modal-body pp-body"><div class="pf-note">Loading…</div></div></div>`;
+  document.body.append(back);
+  const body = back.querySelector('.pp-body');
+  const fns = [];
+  back.onCleanup = (f) => fns.push(f);
+  const close = () => { fns.forEach((f) => f()); back.remove(); document.removeEventListener('keydown', key, true); };
+  const key = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  document.addEventListener('keydown', key, true);
+  back._close = close;
+  back.querySelector('.x').onclick = close;
+  back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
+
+  const open = rows.filter((x) => x.net && x.token);
+  const booked = rows.reduce((a, x) => a + (x.realized || 0), 0);
+  const optExp = open.filter((x) => x.kind === 'CE' || x.kind === 'PE').map((x) => x.expiry).sort()[0];
+  const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const legs = open.map((x) => {
+    const lot = x.lot || 1, opt = x.kind === 'CE' || x.kind === 'PE';
+    return { token: x.token, symbol: x.symbol, root: x.root || x.name, kind: opt ? x.kind : 'FUT', strike: x.strike,
+      expiry: opt || x.kind === 'FUT' ? x.expiry : (optExp || today), side: x.net > 0 ? 'B' : 'S',
+      qty: Math.abs(x.net) * (x.mult || 1), lots: Math.max(1, Math.round(Math.abs(x.net) / lot)), entry: x.avg };
+  });
+  let an = null, pf = null, raf = 0;
+  const hov = { s: null };
+  const repaint = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; paint(); }); };
+  const price = priceFeed(back, () => [...legs.map((l) => l.token), ...Object.values(an?.spots || {}).map((x) => x.token)], repaint);
+
+  function paint() {
+    if (!back.isConnected) return;
+    if (!legs.length) { body.innerHTML = `<div class="pf-note">No open positions in ${esc(name)}.</div>`; return; }
+    let graph;
+    if (!an) graph = '<div class="pf-note">Loading the payoff…</div>';
+    else if (!an.ok) graph = `<div class="pf-note err">${esc(an.msg || 'analysis failed')}</div>`;
+    else {
+      const sp = Object.values(an.spots || {})[0] || {};
+      const q = stream.status.live?.bus && sp.token ? stream.quotes.get(sp.token) : null;
+      const spot = q?.ltp || sp.price;
+      pf = payoff(legs.map((l) => ({ ...l, mark: price(l.token)?.price })), spot);
+      if (pf.error) { graph = `<div class="pf-note">${esc(pf.error)}</div>`; pf = null; }
+      else {
+        pf.spotSrc = q?.ltp ? 'live tick' : sp.src;
+        pf.symbol = sp.symbol;
+        graph = payoffHtml(pf, 'Today (Black-Scholes at each option\u2019s current implied volatility)');
+      }
+    }
+    let mtm = 0, priced = true;
+    const tbl = legs.map((l) => {
+      const pr = price(l.token);
+      const m = pr ? (l.side === 'B' ? 1 : -1) * (pr.price - l.entry) * l.qty : null;
+      if (m === null) priced = false; else mtm += m;
+      return `<tr><td class="${l.side === 'B' ? 'up' : 'dn'}">${l.side === 'B' ? 'BUY' : 'SELL'}</td><td class="bk-sym"><b>${esc(legName(l))}</b><i>${esc(fmtExpiry(l.expiry || ''))}</i></td>
+        <td>${l.qty}</td><td>${fmtNum(l.entry, 2)}</td><td title="${esc(pr?.src || '')}">${pr ? fmtNum(pr.price, 2) : '—'}</td>
+        <td class="${(m || 0) >= 0 ? 'up' : 'dn'}">${m === null ? '—' : fmtNum(m || 0, 0)}</td></tr>`;
+    }).join('');
+    const mg = an?.margin;
+    const margin = mg?.ok ? `<div class="pf-margin"><span title="${esc(mg.src)}">Margin for these positions</span><b>₹${fmtNum(mg.total, 0)}</b>
+        ${mg.without_hedge && mg.without_hedge > mg.total + 1 ? `<i>without hedge ₹${fmtNum(mg.without_hedge, 0)}</i>` : ''}</div>`
+      : mg ? `<div class="pf-margin"><span>Margin</span><b class="muted">—</b><i>${esc(mg.msg)}</i></div>` : '';
+    body.innerHTML = `<table class="bk-table"><thead><tr><th></th><th>Contract</th><th>Qty</th><th>Avg</th><th>LTP</th><th>P&amp;L ₹</th></tr></thead><tbody>${tbl}</tbody></table>
+      <div class="bk-sum"><span>Open P&amp;L${priced ? '' : ' (some prices missing)'}${booked ? ` · booked ₹${fmtNum(booked, 0)} not in the graph` : ''}</span>
+        <b class="${mtm >= 0 ? 'up' : 'dn'}">₹${fmtNum(mtm || 0, 0)}</b></div>
+      <div class="pf-box">${graph}${margin}</div>
+      <div class="pf-src">Curves are P&amp;L from your average prices: at the spot line, "Today" ≈ the open P&amp;L above.${legs.some((l) => !['CE', 'PE'].includes(l.kind)) ? ' Futures and shares move one-for-one with the underlying.' : ''}</div>`;
+    const svg = body.querySelector('.pf-svg');
+    if (svg) bindPayoffSvg(svg, () => pf, hov);
+  }
+  (async () => {
+    if (!legs.length) return paint();
+    try { an = await api.analyse(legs.map((l) => ({ token: l.token, side: l.side, lots: l.lots })), false); }
+    catch (e) { an = { ok: false, msg: e.message }; }
+    paint();
+  })();
+  paint();
+}
+
 let posTab = 'paper';
 
 export function openPositions(anchor) {
@@ -356,15 +448,15 @@ export function openPositions(anchor) {
       g.rows.push(`<tr class="pos-leg ${x.net ? '' : 'closed'}" data-g="${esc(g0)}" ${openGroups.has(g0) ? '' : 'hidden'}><td class="bk-sym" title="${esc(x.symbol || '')}"><b>${esc(legName({ ...x, root: x.root || x.name }))}</b><i>${esc(fmtExpiry(x.expiry || ''))}</i></td>
         <td class="${x.net > 0 ? 'up' : x.net < 0 ? 'dn' : 'muted'}">${x.net ? `${x.net > 0 ? '+' : ''}${fmtNum(lots, lots % 1 ? 2 : 0)} lot` : 'closed'}<i>${x.net ? Math.abs(x.net) : ''}</i></td>
         <td>${fmtNum(x.avg, 2)}</td><td title="${esc(pr?.src || x.ltp_src || '')}">${x.net ? fmtNum(ltp, 2) : '—'}</td>
-        <td class="${pnl >= 0 ? 'up' : 'dn'}">${x.net && mtm === null ? '—' : fmtNum(pnl, 0)}</td>
+        <td class="${pnl >= 0 ? 'up' : 'dn'}">${x.net && mtm === null ? '—' : fmtNum(pnl || 0, 0)}</td>
         <td>${!live && x.net ? `<button class="btn tiny pos-exit" data-t="${x.token}">Exit</button>` : ''}</td></tr>`);
     });
     const rows = [...groups.entries()].sort((a, b) => (b[1].open > 0) - (a[1].open > 0) || a[0].localeCompare(b[0])).map(([name, g]) => {
       const on = openGroups.has(name);
       return `<tr class="pos-group ${on ? 'on' : ''} ${g.open ? '' : 'closed'}" data-g="${esc(name)}"><td class="bk-sym"><span class="pos-caret">${on ? '▾' : '▸'}</span><b>${esc(name)}</b></td>
         <td class="muted" colspan="3">${g.open ? `${g.open} open` : 'all closed'}${g.n > g.open ? ` · ${g.n - g.open} closed` : ''}</td>
-        <td class="${g.pnl >= 0 ? 'up' : 'dn'}"><b>${g.priced ? fmtNum(g.pnl, 0) : '—'}</b></td>
-        <td>${!live && g.open ? `<button class="btn tiny pos-exitg" data-g="${esc(name)}">Exit</button>` : ''}</td></tr>${g.rows.join('')}`;
+        <td class="${g.pnl >= 0 ? 'up' : 'dn'}"><b>${g.priced ? fmtNum(g.pnl || 0, 0) : '—'}</b></td>
+        <td class="pos-gbtn">${g.open ? `<button class="btn tiny pos-an" data-g="${esc(name)}" title="Payoff graph of the open ${esc(name)} positions">Analyse</button>` : ''}${!live && g.open ? `<button class="btn tiny pos-exitg" data-g="${esc(name)}">Exit</button>` : ''}</td></tr>${g.rows.join('')}`;
     }).join('');
     let top = '';
     if (live) {
@@ -376,7 +468,7 @@ export function openPositions(anchor) {
     const empty = !(data.positions || []).length;
     body.innerHTML = `${top}${empty ? `<div class="op-empty">No ${live ? 'live' : 'paper'} positions.</div>` : `
       <table class="bk-table pos-table"><thead><tr><th>Contract</th><th>Qty</th><th>Avg</th><th>LTP</th><th>P&amp;L ₹</th><th></th></tr></thead><tbody>${rows}</tbody></table>
-      <div class="bk-sum"><span>Total P&amp;L${priced ? '' : ' (some prices missing)'}</span><b class="${tot >= 0 ? 'up' : 'dn'}">₹${fmtNum(tot, 0)}</b></div>`}
+      <div class="bk-sum"><span>Total P&amp;L${priced ? '' : ' (some prices missing)'}</span><b class="${tot >= 0 ? 'up' : 'dn'}">₹${fmtNum(tot || 0, 0)}</b></div>`}
       ${!live ? `<div class="bk-actions"><button class="btn bk-fills">${showFills ? 'Hide' : 'Show'} paper trades</button><span class="op-fill"></span>
         <button class="btn pos-clear" ${empty ? 'disabled' : ''}>Clear closed</button><button class="btn danger pos-exitall" ${(data.positions || []).some((x) => x.net) ? '' : 'disabled'}>Exit all</button></div>
         ${showFills ? `<table class="bk-table fills">${(data.fills || []).map((f) => `<tr><td class="muted">${esc((f.at || '').slice(5, 16).replace('T', ' '))}</td>
@@ -386,6 +478,12 @@ export function openPositions(anchor) {
     body.querySelectorAll('.pos-exit').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); act(() => api.paperExit(+b.dataset.t)); }; });
     body.querySelectorAll('.pos-group').forEach((r) => {
       r.onclick = () => { const g = r.dataset.g; if (openGroups.has(g)) openGroups.delete(g); else openGroups.add(g); paint(); };
+    });
+    body.querySelectorAll('.pos-an').forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        openPosPayoff(b.dataset.g, (data.positions || []).filter((x) => (x.root || x.name || x.symbol || '?').toUpperCase() === b.dataset.g), posTab);
+      };
     });
     body.querySelectorAll('.pos-exitg').forEach((b) => {
       b.onclick = async (e) => {

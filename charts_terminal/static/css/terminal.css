@@ -658,3 +658,10 @@ input:focus, select:focus { border-color: var(--accent); }
 .pos-table tr.pos-group td { border-top: 1px solid var(--border); font-size: 12.5px; }
 .pos-table tr.pos-group .pos-caret { display: inline-block; width: 14px; color: var(--muted); }
 .pos-table tr.pos-leg td:first-child { padding-left: 22px; }
+
+.pos-table td.pos-gbtn { white-space: nowrap; text-align: right; }
+.pos-table td.pos-gbtn .btn + .btn { margin-left: 4px; }
+.modal.pos-payoff { width: 680px; }
+.pp-body { padding-bottom: 14px; }
+.pp-body .bk-table td, .pp-body .bk-table th { text-align: right; }
+.pp-body .bk-table td:nth-child(-n+2), .pp-body .bk-table th:nth-child(-n+2) { text-align: left; }

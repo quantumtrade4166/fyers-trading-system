@@ -61,3 +61,18 @@ def test_backup_prices_reach_the_book(universe):
     before = g.m.quote(held[0]).ltp
     g.eng.on_ticks(ticks)                                     # the engine takes them like stream ticks
     assert g.m.quote(held[0]).ltp != before
+
+
+def test_one_held_leg_gone_quiet_is_found_and_priced_from_rest(universe):
+    # owner 10-Dec: stream up, but ONE held leg stops updating -> REST prices that leg (never an exit)
+    g = _live_rig(universe, "NIFTY_SYN2_LIVE")
+    assert g.eng.start("NIFTY_SYN2_LIVE")["ok"]
+    b = RB.RestBackup(g.eng, feed=None, sessions=_Holder(_Quotes(g)))
+    held = [p.key for p in g.r.book.positions.values() if p.lots]
+    assert b.stale_held() == []                               # all fresh
+    quiet = held[0]
+    g.m.quotes[quiet].recv_ts = time.time() - RB.LEG_STALE_S - 1
+    assert b.stale_held() == [quiet]
+    g.eng.on_ticks(b.poll([quiet]))                          # what the loop does with them
+    assert b.stale_held() == []                               # priced again
+    assert g.open_lots() == 6                                 # nothing exited

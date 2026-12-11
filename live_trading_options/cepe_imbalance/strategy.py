@@ -344,27 +344,56 @@ class CePeImbalance(Strategy):
             cs.append((c, side, lots))
         before = ctx.book.imbalance()["pct"]
         fills, sold = [], []
+        self._margin = self._margin_paused = False
+        hold = float(getattr(ctx.book, "margin_hold_until", 0) or 0)
+        if hold > time.time() and any(side == "SELL" for _, side, _ in cs):
+            # owner 10-Dec 14:57:51: inside the margin pause a roll still BOUGHT its old leg, then its sell was
+            # refused -> calls gone, puts left. A step with a sell now waits whole: nothing is sent at all.
+            self._fail = "order"
+            self._margin = self._margin_paused = True
+            self.blocked(ctx, f"{reason}: held - new sells paused {hold - time.time():.0f}s after a Kotak margin "
+                              f"rejection (nothing sent)", key="margin pause")
+            return False
         for c, side, lots in cs:                                    # buy-backs come first in every op list
             t = ctx.book.order(c, side, lots, reason, **({'fast': True} if getattr(self, 'FAST_ORDERS', False) else {}))
             fills.append(f"{side} {lots} {c.symbol} @{t.get('price')}" if t.get("ok") else f"FAILED {c.symbol}")
             if t.get("ok") and side == "SELL":
                 sold.append((c, lots))
             if not t.get("ok"):
-                ctx.log("order_failed", reason=reason, error=t.get("error"))
                 self._fail = "order"
                 if t.get("margin"):
+                    self._margin = True
+                    if not sold and str(t.get("error") or "").startswith("refused:"):
+                        # 10-Dec: the short pause refused it here (nothing went to Kotak) - show it, log it once
+                        self._margin_paused = True
+                        self.blocked(ctx, f"{reason}: {t.get('error')}", key="margin pause")
+                        return False
+                    ctx.log("order_failed", reason=reason, error=t.get("error"))
                     self._undo_margin(ctx, sold, c, t, reason)
+                    return False
+                ctx.log("order_failed", reason=reason, error=t.get("error"))
                 return False
         ctx.state["blocked"] = ctx.state["blocked_key"] = None
+        ctx.state["side_diff"] = self.side_diff(self.legs(ctx))     # 10-Dec: the CE-PE lots a finished step leaves
         ctx.log("adjust", action=reason, imb_before=before, imb_after=ctx.book.imbalance()["pct"],
                 atm=ctx.state.get("atm"), fills=fills)
         return True
+
+    @staticmethod
+    def side_diff(legs):
+        return sum(legs["CE"].values()) - sum(legs["PE"].values())
+
+    def after_failed_step(self, ctx, before, ops, reason, atm):
+        """Hook: an adjustment's orders failed part-way (strategies that keep CE = PE repair it here)."""
+        return None
 
     def _undo_margin(self, ctx, sold, c_fail, t, reason):
         """Owner 9-Dec-2026: Kotak refused a NEW sell for margin -> keep everything the book held before this step,
         buy back only the sells THIS step already made (incl. a part-fill of the refused order), so the book is
         never left one-sided. No exit-all. Buy-backs need no margin."""
         part = (t.get("filled_units") or 0) / max(1, c_fail.lot)
+        held = self.legs(ctx)                    # what Kotak carried when it said "no more": lots per side
+        self._margin_peak = (sum(held["CE"].values()) + sum(held["PE"].values())) / 2
         undo = list(sold) + ([(c_fail, part)] if part > 0 else [])
         done, bad = [], []
         for c, lots in undo:
@@ -732,18 +761,24 @@ class CePeImbalance(Strategy):
         ctx.state["adj_minute"] = [m, cnt[1] + 1] if cnt[0] == m else [m, 1]
         self._book_hist(ctx, now)
 
+    def risk_exit(self, ctx) -> bool:
+        """MTM stop, then the money exits (target / lock). Every branch of every strategy runs this FIRST
+        (10-Dec-2026: an unfinished Synthetic entry skipped it and SENSEX_SYN2_LIVE lost Rs 60k on a Rs 25k stop)."""
+        stop = float(ctx.params.get("mtm_stop") or 0)
+        if stop > 0 and ctx.book.mtm()["total"] <= -stop:
+            out = ctx.book.exit_all("MTM stop loss")
+            ctx.state["phase"] = "stopped"
+            ctx.state["entry_left"] = None
+            ctx.log("stop_loss", mtm=ctx.book.mtm()["total"], exits=len(out))
+            ctx.save()
+            return True
+        return bool(self.money_exit(ctx))
+
     def _evaluate(self, ctx):
         ph = ctx.state.get("phase")
         if ph not in ("wait_entry", "in") or not ctx.in_session():
             return
-        stop = float(ctx.params.get("mtm_stop") or 0)
-        if ph == "in" and stop > 0 and ctx.book.mtm()["total"] <= -stop:
-            out = ctx.book.exit_all("MTM stop loss")
-            ctx.state["phase"] = "stopped"
-            ctx.log("stop_loss", mtm=ctx.book.mtm()["total"], exits=len(out))
-            ctx.save()
-            return
-        if ph == "in" and self.money_exit(ctx):
+        if ph == "in" and self.risk_exit(ctx):
             return
         atm = self.current_atm(ctx)
         if atm is None:
@@ -766,11 +801,14 @@ class CePeImbalance(Strategy):
                 self._fail = None
                 if not self.loop_ok(ctx, ops, reason):
                     continue
+                held = self.legs(ctx)
                 if self.execute(ctx, ops, reason):
                     self.loop_note(ctx)
                     done = True
                     break
                 if self._fail == "order":
+                    self.after_failed_step(ctx, held, ops, reason, atm)
+                    acted = True
                     break
             if not done:
                 break

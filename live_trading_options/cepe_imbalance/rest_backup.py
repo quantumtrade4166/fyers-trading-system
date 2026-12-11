@@ -23,6 +23,7 @@ STALE_S = 3.0          # stream silent this long -> poll
 POLL_S = 1.0           # one round of quotes per second
 CHUNK = 20             # instruments per quotes() call
 STRIKES_EACH_SIDE = 6  # strikes around the book's ATM (strategy grid) per side
+LEG_STALE_S = 5.0      # 10-Dec: a HELD leg with no price this long -> ask REST for it (stream may be up)
 
 
 def _f(v):
@@ -40,6 +41,7 @@ class RestBackup:
         self.ticks = 0
         self.last_poll_at = 0.0
         self.last_error = ""
+        self.stale_legs: list = []          # held legs priced from REST right now (stream alive, leg silent)
         self._stop = threading.Event()
 
     def start(self):
@@ -51,7 +53,7 @@ class RestBackup:
     def status(self) -> dict:
         return {"active": self.active, "polls": self.polls, "ticks": self.ticks,
                 "last_poll_age": round(time.time() - self.last_poll_at, 1) if self.last_poll_at else None,
-                "error": self.last_error}
+                "error": self.last_error, "stale_legs": self.stale_legs}
 
     # ── which instruments ───────────────────────────────────────────────────
     def needed(self) -> list:
@@ -83,6 +85,22 @@ class RestBackup:
                     if c:
                         keys.append(c.key)
         return list(dict.fromkeys(keys))
+
+    def stale_held(self, now=None) -> list:
+        """Owner 10-Dec-2026: held legs whose newest price (Kotak or Kite) is older than LEG_STALE_S. The whole
+        stream can be up while one leg stops updating - its MTM would freeze. Never exits: REST prices it."""
+        now = now or time.time()
+        m, out = self.E.market, []
+        for r in list(self.E.runners.values()):
+            if not getattr(r, "live", False):
+                continue
+            for p in list(r.book.positions.values()):
+                if not p.lots:
+                    continue
+                q = m.quote(p.key)
+                if not q or not q.recv_ts or now - q.recv_ts > LEG_STALE_S:
+                    out.append(p.key)
+        return list(dict.fromkeys(out))
 
     # ── one round ───────────────────────────────────────────────────────────
     def poll(self, keys, now=None) -> list:
@@ -135,6 +153,22 @@ class RestBackup:
                     if self.active:
                         self.active = False
                         log.warning("stream is back - REST backup off after %d polls", self.polls)
+                    stale = self.stale_held() if wanted and MultiFeed.market_open(wanted) else []
+                    if stale != self.stale_legs:
+                        if stale:
+                            log.warning("held legs with no price for %.0f s - asking Kotak REST: %s", LEG_STALE_S,
+                                        [self.E.market.u.by_key[k].symbol if k in self.E.market.u.by_key else k
+                                         for k in stale])
+                        else:
+                            log.warning("held legs priced by the stream again - REST for legs off")
+                        self.stale_legs = stale
+                    if stale:
+                        ticks = self.poll(stale)
+                        self.polls += 1
+                        self.last_poll_at = time.time()
+                        if ticks:
+                            self.ticks += len(ticks)
+                            self.E.on_ticks(ticks)
                     continue
                 keys = self.needed()
                 if not keys:
