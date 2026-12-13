@@ -7,16 +7,33 @@ Per day `data/books/{date}/` holds {name}.json (positions incl. realised P&L), {
 EOD P&L of a finished day = realised + any still-open lots valued at the last sample (normally 0:
 everything is squared off at 15:15 / 23:45).
 """
+import gzip
 import json
 import os
+from pathlib import Path
 
 from live_trading_options.cepe_imbalance import config as C
 
 _cache: dict = {}            # path -> (mtime, size, rows)
 
 
+def resolve(path) -> Path:
+    """The file itself, or its compressed copy `<name>.gz` (owner 13-Dec: finished days' history files are
+    gzipped by archive.py to save VPS disk). Returns the plain path when neither exists."""
+    p = Path(path)
+    if p.exists():
+        return p
+    g = p.with_name(p.name + ".gz")
+    return g if g.exists() else p
+
+
+def open_text(path):
+    return gzip.open(path, "rt", encoding="utf-8") if str(path).endswith(".gz") else open(path, encoding="utf-8")
+
+
 def jsonl(path) -> list:
-    """Parsed JSON-lines file, cached until the file changes."""
+    """Parsed JSON-lines file (plain or .gz), cached until the file changes."""
+    path = resolve(path)
     try:
         st = os.stat(path)
     except OSError:
@@ -25,14 +42,17 @@ def jsonl(path) -> list:
     if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
         return hit[2]
     rows = []
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if line:
-                try:
-                    rows.append(json.loads(line))
-                except ValueError:
-                    pass                                  # a half-written last line
+    try:
+        with open_text(path) as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    try:
+                        rows.append(json.loads(line))
+                    except ValueError:
+                        pass                              # a half-written last line
+    except (OSError, EOFError):
+        pass                                              # unreadable / truncated .gz: keep what was read
     _cache[str(path)] = (st.st_mtime, st.st_size, rows)
     return rows
 
@@ -93,7 +113,7 @@ def hist_stats(date: str, name: str):
     chart copy. Cached on disk next to the history (rebuilt if the history file changes).
     13-Nov: the past-day table re-parsed every full 0.5 s history (78k lines for GOLD) on every request;
     right after a restart that took longer than the dashboard proxy's 15 s, so past days showed nothing."""
-    src = C.DATA / "history" / date / f"{name}.jsonl"
+    src = resolve(C.DATA / "history" / date / f"{name}.jsonl")
     try:
         st = os.stat(src)
     except OSError:

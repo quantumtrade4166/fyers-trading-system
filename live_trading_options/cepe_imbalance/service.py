@@ -52,6 +52,18 @@ from live_trading_options.cepe_imbalance.writer import W
 
 log = logging.getLogger("cepe.service")
 app = FastAPI(title="CE/PE Imbalance (paper)")
+
+
+@app.middleware("http")
+async def _actor(request, call_next):
+    """owner 13-Dec: record which desk login made a change (header from the MCX desk) on the book's events."""
+    who = (request.headers.get("x-cepe-user") or "")[:60] if request.method == "POST" else ""
+    from live_trading_options.cepe_imbalance import engine as _eng
+    tok = _eng.ACTOR.set(who)
+    try:
+        return await call_next(request)
+    finally:
+        _eng.ACTOR.reset(tok)
 E: Engine | None = None
 _log_listener = None
 
@@ -125,12 +137,15 @@ LIVE_URL = f"http://{C.HOST}:{C.LIVE_PORT}"
 _live_last: dict = {"state": None, "at": 0.0, "error": ""}
 
 
-def _live_call(method, path_qs, body=None, timeout=5.0):
+def _live_call(method, path_qs, body=None, timeout=5.0, user=""):
     """-> (status, body bytes, content type). Never raises: an unreachable live engine is a 503."""
     import urllib.error
     import urllib.request
+    hdr = {"Content-Type": "application/json"}
+    if user:
+        hdr["X-Cepe-User"] = user                           # owner 13-Dec: pass the desk login on
     req = urllib.request.Request(LIVE_URL + path_qs, data=body if method != "GET" else None, method=method,
-                                 headers={"Content-Type": "application/json"})
+                                 headers=hdr)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read(), r.headers.get("content-type") or "application/json"
@@ -161,8 +176,12 @@ class _LiveForward:
         qs = scope.get("query_string", b"").decode()
         path = scope["path"] + ("?" + qs if qs else "")
         method = scope["method"]
-        status, data, ctype = await run_in_threadpool(_live_call, method, path, body,
-                                                      60.0 if method == "POST" else 8.0)
+        user = ""
+        for k, v in scope.get("headers") or []:
+            if k == b"x-cepe-user":
+                user = v.decode("latin-1")[:60]
+        args = (method, path, body, 60.0 if method == "POST" else 8.0) + ((user,) if user else ())
+        status, data, ctype = await run_in_threadpool(_live_call, *args)
         await send({"type": "http.response.start", "status": status,
                     "headers": [(b"content-type", ctype.encode()), (b"content-length", str(len(data)).encode())]})
         await send({"type": "http.response.body", "body": data})

@@ -9,6 +9,7 @@ This module only serves the page (/algo) and a NARROW proxy (/algo/api/...) to t
 The desk's own Access lock (access.py) already guards every path here.
 """
 import asyncio
+import contextvars
 import json
 import os
 import re
@@ -28,10 +29,16 @@ GET_BOOK = {"history", "positions", "trades", "events", "live", "pnl", "chain", 
 POST_BOOK = {"control", "params", "auto", "reset", "order", "hedge"}      # hedge = owner 7-Dec timed hedge buys
 
 
-def _fetch(method, path, qs, body):
+_USER = contextvars.ContextVar("algo_user", default="")   # owner 13-Dec: desk login -> engine "by" on events
+
+
+def _fetch(method, path, qs, body, user=None):
     url = f"{ENGINE}/{path}" + (f"?{qs}" if qs else "")
-    req = urllib.request.Request(url, data=body if method == "POST" else None, method=method,
-                                 headers={"Content-Type": "application/json"})
+    hdr = {"Content-Type": "application/json"}
+    user = _USER.get() if user is None else user
+    if user and method == "POST":
+        hdr["X-Cepe-User"] = str(user)[:60].encode("ascii", "replace").decode()   # owner 13-Dec: "by" on events
+    req = urllib.request.Request(url, data=body if method == "POST" else None, method=method, headers=hdr)
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             return r.status, r.read()
@@ -152,6 +159,7 @@ def register(app, owner_users):
         if not ok:
             return _bad(why, 403)
         user = request.scope.get("mcx_user", "local")
+        _USER.set(str(user))
         body = await request.body() if request.method == "POST" else b""
         if request.method == "POST":
             try:

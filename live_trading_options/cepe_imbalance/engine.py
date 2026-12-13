@@ -9,6 +9,7 @@ Threads:
 One engine lock serialises every strategy call, so rules never run twice at once.
 A strategy exception is logged and counted; it never stops the feed or other underlyings.
 """
+import contextvars
 import datetime as dt
 import json
 import logging
@@ -22,6 +23,10 @@ from live_trading_options.cepe_imbalance import strategy as S
 from live_trading_options.cepe_imbalance.book import IST, PaperBook, atomic_write, today
 from live_trading_options.cepe_imbalance.quotes import QuoteRecorder
 from live_trading_options.cepe_imbalance.writer import W
+
+# owner 13-Dec: who made a change (desk login, sent by the MCX desk as header X-Cepe-User) -> "by" on the
+# events written while that request runs (params, start/stop, auto, reset, orders, hedges, arm)
+ACTOR = contextvars.ContextVar("cepe_actor", default="")
 
 log = logging.getLogger("cepe.engine")
 
@@ -261,6 +266,9 @@ class Runner:
 
     def event(self, event, **fields):
         e = {"ts": time.time(), "time": dt.datetime.now(IST).strftime("%H:%M:%S"), "event": event, **fields}
+        who = ACTOR.get()
+        if who and "by" not in e:
+            e["by"] = who
         self.events.append(e)
         del self.events[:-500]
         if self.persist:

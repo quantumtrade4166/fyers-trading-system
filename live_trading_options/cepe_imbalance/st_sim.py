@@ -59,7 +59,7 @@ def simulate(date: str, und: str, per: int = 10, mul: float = 3.0, tf: int = 60,
     exp = _expiry(date, und)
 
     warm, warm_day = [], None
-    prev = [d for d in days.list_days() if d < date and (C.DATA / "history" / d / f"{und}.jsonl").exists()]
+    prev = [d for d in days.list_days() if d < date and days.resolve(C.DATA / "history" / d / f"{und}.jsonl").exists()]
     if prev and exp and _expiry(prev[0], und) == exp:
         po, pc, _ = session(und, dt.date.fromisoformat(prev[0]))
         t_to = pc.timestamp()
@@ -129,10 +129,10 @@ def sim_digest(date: str, name: str):
     if not C.is_variant(name) or C.is_new_rules(name):     # new-rules books: no normal-book history to filter
         return None
     hdir = C.DATA / "history" / date
-    if (hdir / f"{name}.jsonl").exists():
+    if days.resolve(hdir / f"{name}.jsonl").exists():
         return None                                    # the real variant ran that day
     und = C.und_of(name)
-    src = hdir / f"{und}.jsonl"
+    src = days.resolve(hdir / f"{und}.jsonl")
     try:
         st = os.stat(src)
     except OSError:

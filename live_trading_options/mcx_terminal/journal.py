@@ -14,6 +14,7 @@ P&L is the BOOK's (fill prices the engine saw). Charges are an estimate (statuto
 contract note. Anything done by hand in the Kotak app is not in the book.
 """
 import datetime as dt
+import gzip
 import json
 import os
 import re
@@ -44,10 +45,19 @@ def und_of(book: str) -> str:
     return book.split("_")[0]
 
 
+def _hist(date: str, book: str) -> Path:
+    """The day's MTM history file, or its gzipped copy (finished days are compressed by cepe archive.py)."""
+    p = CEPE_DATA / "history" / date / f"{book}.jsonl"
+    if p.exists():
+        return p
+    g = p.with_name(p.name + ".gz")
+    return g if g.exists() else p
+
+
 def _jsonl(p: Path) -> list:
     out = []
     try:
-        with open(p, encoding="utf-8") as fh:
+        with (gzip.open(p, "rt", encoding="utf-8") if str(p).endswith(".gz") else open(p, encoding="utf-8")) as fh:
             for line in fh:
                 line = line.strip()
                 if line:
@@ -55,7 +65,7 @@ def _jsonl(p: Path) -> list:
                         out.append(json.loads(line))
                     except ValueError:
                         pass
-    except OSError:
+    except (OSError, EOFError):
         pass
     return out
 
@@ -125,7 +135,7 @@ def _ts(date, hhmmss):
 def digest(date: str, book: str):
     """MTM high / low (+ when) / last and a <=900-point curve from the day's history. None if no history or the
     day is still running (today before 15:35: the file is growing - the engine's live numbers are used)."""
-    src = CEPE_DATA / "history" / date / f"{book}.jsonl"
+    src = _hist(date, book)
     sig = _sig(src)
     if sig[0] is None:
         return None
@@ -218,7 +228,7 @@ def kotak_check(date: str, book: str, trades: list, realized: float) -> dict:
 def day_row(date: str, book: str) -> dict:
     d = CEPE_DATA / "books" / date
     ft, fp, fe = d / f"{book}_trades.jsonl", d / f"{book}.json", d / f"{book}_events.jsonl"
-    hist = CEPE_DATA / "history" / date / f"{book}.jsonl"
+    hist = _hist(date, book)
     sig = _sig(ft, fp, fe, hist, d / f"{book}_live.json")
     key = ("row", date, book)
     hit = _memo.get(key)
@@ -337,7 +347,7 @@ def curve(date: str, book: str):
     g = digest(date, book)
     if g:
         return {"date": date, "book": book, "points": g["curve"], "final": True}
-    src = CEPE_DATA / "history" / date / f"{book}.jsonl"   # today, still running: sample the growing file
+    src = _hist(date, book)   # today, still running: sample the growing file
     rows = [r for r in _jsonl(src) if r.get("mtm") is not None and r.get("t")]
     step = max(1, len(rows) // CURVE_POINTS)
     pts = [[round(r["t"], 1), round(r["mtm"], 1)] for r in rows[::step]]
