@@ -122,3 +122,37 @@ export function futureTimes(t, k, tf, exchange = 'NSE') {
   }
   return out;
 }
+
+/** Seconds until the bar now forming closes, or null when the market is shut (night, weekend; exchange holidays
+ *  are not known here). `now` is chart time (IST read as UTC). Intraday bars count from the session open and the
+ *  last one of the day ends at the close; D/W/M end at the session close of the day / Friday / last weekday. */
+export function barCloseIn(tf, exchange = 'NSE', now = nowChartTime()) {
+  const op = SESSION_OPEN[exchange] ?? SESSION_OPEN.NSE, cl = SESSION_CLOSE[exchange] ?? SESSION_CLOSE.NSE;
+  const day0 = now - (((now % DAY) + DAY) % DAY), sec = now - day0;
+  const wd = new Date(day0 * 1000).getUTCDay();
+  if (wd === 0 || wd === 6 || sec < op || sec >= cl) return null;
+  let end;
+  if (tf.kind === 's' || tf.kind === 'm') {
+    const size = tf.kind === 's' ? tf.n : tf.n * 60;
+    end = day0 + Math.min(cl, op + (Math.floor((sec - op) / size) + 1) * size);
+  } else if (tf.kind === 'D') {
+    end = day0 + cl;
+  } else if (tf.kind === 'W') {
+    end = day0 + (5 - wd) * DAY + cl;
+  } else {
+    const d = new Date(day0 * 1000);
+    let last = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0) / 1000;       // last calendar day
+    while ([0, 6].includes(new Date(last * 1000).getUTCDay())) last -= DAY;
+    end = last + cl;
+  }
+  return end - now;
+}
+
+/** 4:59 · 1:04:59 · 3d 04h */
+export function fmtCountdown(s) {
+  if (s === null || s < 0) return '';
+  const p = (v) => String(v).padStart(2, '0');
+  const d = Math.floor(s / DAY), h = Math.floor((s % DAY) / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  if (d) return `${d}d ${p(h)}h`;
+  return h ? `${h}:${p(m)}:${p(x)}` : `${p(m)}:${p(x)}`;
+}

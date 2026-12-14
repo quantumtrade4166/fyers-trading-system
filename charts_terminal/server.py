@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -29,6 +30,8 @@ from .fno import FnoManager
 from .instruments import InstrumentStore, search
 from .live import LiveHub
 from .orders import DeskBridge, MarginCalc, PaperBook, Pricer, legs_in
+from .prefetch import NightPrefetch
+from .whatsapp import WhatsApp, alert_text
 from .store import SERVER_ONLY, Store
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -39,6 +42,8 @@ log = logging.getLogger("charts.server")
 
 INST = InstrumentStore()
 HIST = HistoryService(INST)
+PREFETCH = NightPrefetch(HIST, INST)
+WA = WhatsApp()
 STORE = Store()
 FNO = FnoManager(INST, HIST.kite)
 FNO.eod = HIST.eod                       # one set of NSE end-of-day files
@@ -115,11 +120,15 @@ async def lifespan(app):
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, INST.master)          # warm the instrument lists
     loop.run_in_executor(None, HIST.eod.prewarm)           # recent NSE daily files (offline daily charts)
+    threading.Thread(target=_fo_backfill_loop, name="fo-backfill", daemon=True).start()
+    PREFETCH.start()                                         # 00:00 IST: hourly F&O candles for offline 1h charts
     HUB = LiveHub(tick_size=lambda tok: (INST.get(tok).tick if INST.get(tok) else 0.05))
     global ALERTS
 
     def notify(user, msg):                 # called from the tick thread or a worker thread
         loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_send_user(user, msg)))
+        if msg.get("type") == "alert" and (msg.get("notify") or {}).get("whatsapp"):
+            WA.send(user, alert_text(msg))          # queued; a worker thread posts it
 
     ALERTS = AlertEngine(STORE, HIST, INST, HUB, notify=notify)
     HUB.listeners.append(ALERTS.on_tick)
@@ -288,6 +297,12 @@ def api_quote(tokens: str):
     return {"quotes": out}
 
 
+@app.get("/api/prefetch")
+def api_prefetch():
+    """The nightly hourly-candle download: state, next run, last run's counts."""
+    return PREFETCH.status
+
+
 @app.get("/api/status")
 def api_status():
     return {"now_ist": ist_now().isoformat(timespec="seconds"),
@@ -408,6 +423,23 @@ def paper_clear(request: Request):
 
 # ── alerts ────────────────────────────────────────────────────────────────────
 
+@app.get("/api/whatsapp")
+def whatsapp_status(request: Request):
+    """Is WhatsApp set up for this login, and how did the last messages go (never the token)."""
+    return WA.public_status(user_of(request))
+
+
+@app.post("/api/whatsapp/test")
+def whatsapp_test(request: Request):
+    user = user_of(request)
+    if not WA.configured(user):
+        st = WA.public_status(user)
+        return {"ok": False, "msg": "WhatsApp is not set up" + (f" — missing {', '.join(st['missing'])} in deployment/.env"
+                                                                 if st["missing"] else " for this login")}
+    ok = WA.deliver(f"✅ Test from the Charts Terminal · {ist_now():%d-%b-%Y %H:%M:%S} IST")
+    return {"ok": ok, "msg": "Test message sent — check WhatsApp." if ok else f"Not sent: {WA.status['last_error']}"}
+
+
 @app.get("/api/alerts")
 def alerts_list(request: Request):
     return {"items": ALERTS.list(user_of(request)), "caps": ALERTS.capabilities()}
@@ -515,6 +547,16 @@ def _static_version() -> str:
 
 
 STATIC_VER = _static_version()
+
+
+def _fo_backfill_loop():
+    """Keep ~4 months of slim NSE F&O days (offline option / futures charts): at start-up, then every 6 h."""
+    while True:
+        try:
+            HIST.eod.backfill_fo()
+        except Exception as e:
+            log.warning("F&O backfill: %s", e)
+        time.sleep(6 * 3600)
 
 
 @app.get("/")

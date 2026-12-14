@@ -9,7 +9,8 @@ const CURSORS = [{ id: 'cross', label: 'Cross' }, { id: 'dot', label: 'Dot' }, {
 const KEY_OF = Object.fromEntries(Object.entries(SHORTCUTS).map(([k, v]) => [v, k]));
 
 export class DrawBar {
-  constructor(host, { onClearAll, getLayer, onCursor }) {
+  constructor(host, { onClearAll, getLayer, onCursor, getInds }) {
+    this.getInds = getInds;
     this.onCursor = onCursor;
     this.host = host;
     this.onClearAll = onClearAll;
@@ -49,6 +50,15 @@ export class DrawBar {
       w.dataset.group = g.id;
       h.append(w);
     }
+    // volume profile: the main button shows / hides the visible-range profile on the active chart
+    const vp = this.wrapGroup('vp', DRAW_ICONS.vprofile, 'Volume profile (visible range) — show / hide', () => this.toggleInd('vrvp'),
+      (anchor) => this.flyout(anchor, [
+        { id: 'ind:vrvp', label: `Visible range volume profile${this.hasInd('vrvp') ? '  ✓' : ''}`, icon: 'vprofile' },
+        { id: 'ind:svp', label: `Session volume profile${this.hasInd('svp') ? '  ✓' : ''}`, icon: 'sessvp' },
+        { id: 'fixedvp', label: TOOL.fixedvp.label + ' (draw)', icon: 'fixedvp' },
+      ], (id) => (id.startsWith('ind:') ? this.toggleInd(id.slice(4)) : this.pick(id)), 'Volume profile'));
+    vp.dataset.group = 'vp';
+    h.append(vp);
     h.append(el('div', 'db-sep'));
     this.bMagnet = this.btn('magnet', 'Magnet mode: snap to open/high/low/close', () => drawState.set({ magnet: !drawState.magnet }));
     this.bStay = this.btn('stay', 'Stay in drawing mode (keep the tool after drawing)', () => drawState.set({ stay: !drawState.stay }));
@@ -98,10 +108,20 @@ export class DrawBar {
     this.render();
   }
 
+  hasInd(id) { return !!this.getInds?.()?.list.some((I) => I.id === id); }
+  toggleInd(id) {
+    const IM = this.getInds?.();
+    if (!IM) return;
+    const I = IM.list.find((x) => x.id === id);
+    if (I) IM.remove(I.uid); else IM.add(id);
+    this.refresh();
+  }
+
   refresh() {
     this.host.querySelectorAll('.db-group').forEach((w) => {
       const gid = w.dataset.group;
-      const on = gid === 'cursor' ? !drawState.tool : (drawState.tool && GROUPS.find((g) => g.id === gid)?.tools.includes(drawState.tool));
+      const on = gid === 'cursor' ? !drawState.tool : gid === 'vp' ? (this.hasInd('vrvp') || drawState.tool === 'fixedvp')
+        : (drawState.tool && GROUPS.find((g) => g.id === gid)?.tools.includes(drawState.tool));
       w.classList.toggle('on', !!on);
     });
     this.bMagnet?.classList.toggle('on', drawState.magnet);

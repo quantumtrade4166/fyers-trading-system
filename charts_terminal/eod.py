@@ -37,6 +37,9 @@ URL = "https://nsearchives.nseindia.com/content/{seg}/BhavCopy_NSE_{SEG}_0_0_0_{
 IND_URL = "https://nsearchives.nseindia.com/content/indices/ind_close_all_{d:%d%m%Y}.csv"
 TOPUP_MAX_DAYS = 130                # daily top-up looks back at most this far (older gaps stay gaps)
 KEEP = {"fo": 5, "cm": 160, "ind": 160}
+SLIM = DIR / "fo_slim"              # one small parquet per F&O day: prices of every contract (offline option charts)
+SLIM_DAYS = TOPUP_MAX_DAYS          # how far back the slim F&O days reach
+BACKFILL_PAUSE_S = 1.5              # between NSE downloads while filling the slim days
 # Kite index names that differ from NSE's index file (anything else matches by upper-case name)
 IND_ALIAS = {"NIFTY FIN SERVICE": "NIFTY FINANCIAL SERVICES", "NIFTY MID SELECT": "NIFTY MIDCAP SELECT",
              "NIFTY SMLCAP 100": "NIFTY SMALLCAP 100", "NIFTY SMLCAP 50": "NIFTY SMALLCAP 50",
@@ -87,6 +90,8 @@ class EodFiles:
         self._miss: dict = {}                                # (seg, date) -> monotonic of the 404
         self._mem: dict = {}                                 # (seg, date) -> frame
         DIR.mkdir(parents=True, exist_ok=True)
+        SLIM.mkdir(parents=True, exist_ok=True)
+        self._fo_memo: dict = {}                             # contract -> (days seen, frame)
 
     @staticmethod
     def _download(seg: str, d: dt.date) -> bytes | None:
@@ -119,6 +124,11 @@ class EodFiles:
             f.write_bytes(raw)
             for old in sorted(DIR.glob(f"{seg}_*.csv*"))[:-KEEP.get(seg, 5)]:
                 old.unlink(missing_ok=True)
+        if seg == "fo" and not _slim_path(d).exists():
+            try:
+                _write_slim(d, df)
+            except Exception as e:
+                log.warning("slim F&O file %s: %s", d, e)
         if seg == "fo":                                        # big: keep only the newest in memory
             self._mem = {k: v for k, v in self._mem.items() if k[0] != seg}
             self._mem[key] = df
@@ -220,6 +230,80 @@ class EodFiles:
                 d += dt.timedelta(days=1)
         return pd.DataFrame(rows, columns=["t", "o", "h", "l", "c", "v", "oi"])
 
+    # ── daily candles of F&O contracts (options, futures) from the slim F&O days ──────────────────────
+    def fo_daily(self, root: str, expiry: str, strike, kind: str) -> pd.DataFrame:
+        """Daily candles [t,o,h,l,c,v,oi] of one NSE F&O contract over the slim days kept (about 4 months).
+        Days the contract did not trade are left out. Empty when none."""
+        files = sorted(SLIM.glob("*.parquet"))
+        key = (root.upper(), expiry, None if kind == "FUT" else float(strike), kind)
+        memo = self._fo_memo.get(key)
+        if memo and memo[0] == len(files) and (not files or memo[1] == files[-1].name):
+            return memo[2]
+        rows = []
+        for f in files:
+            try:
+                df = pd.read_parquet(f, filters=[("sym", "==", key[0])])
+            except Exception as e:
+                log.warning("slim F&O %s: %s", f.name, e)
+                continue
+            df = df[(df["exp"] == expiry) & (df["typ"] == kind)]
+            if kind != "FUT":
+                df = df[(df["k"] - key[2]).abs() < 1e-6]
+            if not len(df):
+                continue
+            r = df.iloc[0]
+            if not all(pd.notna(r[x]) and r[x] > 0 for x in ("o", "h", "l", "c")):
+                continue                                       # listed but not traded that day
+            d = dt.datetime.strptime(f.stem, "%Y%m%d")
+            t = int(dt.datetime(d.year, d.month, d.day, tzinfo=dt.timezone.utc).timestamp())
+            rows.append([t, float(r["o"]), float(r["h"]), float(r["l"]), float(r["c"]),
+                         int(r["v"]) if pd.notna(r["v"]) else 0, int(r["oi"]) if pd.notna(r["oi"]) else 0])
+        out = pd.DataFrame(rows, columns=["t", "o", "h", "l", "c", "v", "oi"])
+        if len(self._fo_memo) > 300:
+            self._fo_memo.clear()
+        self._fo_memo[key] = (len(files), files[-1].name if files else "", out)
+        return out
+
+    def slim_span(self) -> tuple[dt.date, dt.date, int] | None:
+        files = sorted(SLIM.glob("*.parquet"))
+        if not files:
+            return None
+        p = lambda f: dt.datetime.strptime(f.stem, "%Y%m%d").date()
+        return p(files[0]), p(files[-1]), len(files)
+
+    def backfill_fo(self, stop=None):
+        """Fill the slim F&O days back SLIM_DAYS (one NSE download every BACKFILL_PAUSE_S; days NSE never
+        published are holidays) and drop slim days older than that."""
+        today = ist_now().date()
+        oldest = today - dt.timedelta(days=SLIM_DAYS)
+        for f in SLIM.glob("*.parquet"):
+            try:
+                if dt.datetime.strptime(f.stem, "%Y%m%d").date() < oldest:
+                    f.unlink(missing_ok=True)
+            except ValueError:
+                pass
+        n = 0
+        d = today
+        while d >= oldest:
+            if stop is not None and stop.is_set():
+                return n
+            if d.weekday() < 5 and not _slim_path(d).exists() and ("fo", d) not in self._miss:
+                zf = DIR / f"fo_{d:%Y%m%d}.csv.zip"
+                try:
+                    raw = zf.read_bytes() if zf.exists() else self._fetch("fo", d)   # no lock while downloading
+                    if raw:
+                        _write_slim(d, parse(raw))
+                        n += 0 if zf.exists() else 1
+                    else:
+                        self._miss[("fo", d)] = None if d < today - dt.timedelta(days=3) else time.monotonic()
+                except Exception as e:
+                    log.warning("slim F&O backfill %s: %s", d, e)
+                if not zf.exists():
+                    time.sleep(BACKFILL_PAUSE_S)
+            d -= dt.timedelta(days=1)
+        log.info("slim F&O days: %d downloaded, span %s", n, self.slim_span())
+        return n
+
     def prewarm(self):
         """Fetch the recent cash + index files once (background thread at start-up)."""
         try:
@@ -227,6 +311,26 @@ class EodFiles:
             self.daily_after("INDEX", "NIFTY 50", ist_now().date() - dt.timedelta(days=TOPUP_MAX_DAYS))
         except Exception as e:
             log.warning("eod prewarm: %s", e)
+
+
+def _slim_path(d: dt.date):
+    return SLIM / f"{d:%Y%m%d}.parquet"
+
+
+def _write_slim(d: dt.date, df: pd.DataFrame):
+    """The prices of every contract of one F&O day, sorted by underlying (small row groups: a chart reads
+    only its underlying's rows)."""
+    typ = df["OptnTp"].where(df["OptnTp"].isin(["CE", "PE"]), "FUT")
+    keep = df["FinInstrmTp"].isin(["STO", "IDO", "STF", "IDF"]) if "FinInstrmTp" in df else slice(None)
+    out = pd.DataFrame({
+        "sym": df["TckrSymb"].str.upper(), "exp": df["XpryDt"].str[:10],
+        "k": df["StrkPric"].where(typ != "FUT"), "typ": typ,
+        "o": df["OpnPric"], "h": df["HghPric"], "l": df["LwPric"], "c": df["ClsPric"],
+        "v": df["TtlTradgVol"], "oi": df["OpnIntrst"]})[keep]
+    out = out.sort_values(["sym", "exp", "typ", "k"]).reset_index(drop=True)
+    tmp = _slim_path(d).with_suffix(".tmp")
+    out.to_parquet(tmp, index=False, row_group_size=4000)
+    tmp.replace(_slim_path(d))
 
 
 def label(d: dt.date) -> str:

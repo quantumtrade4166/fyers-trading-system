@@ -665,3 +665,10 @@ input:focus, select:focus { border-color: var(--accent); }
 .pp-body { padding-bottom: 14px; }
 .pp-body .bk-table td, .pp-body .bk-table th { text-align: right; }
 .pp-body .bk-table td:nth-child(-n+2), .pp-body .bk-table th:nth-child(-n+2) { text-align: left; }
+
+/* bar-close countdown under the last-price label */
+.pane-cd { position: absolute; z-index: 3; height: 17px; line-height: 17px; text-align: center; color: #fff; font-size: 11px;
+  font-variant-numeric: tabular-nums; pointer-events: none; border-radius: 0 0 2px 2px; opacity: 0.92; }
+.pane-cd[hidden] { display: none; }
+.al-wa-hint { margin-left: 6px; font-size: 11px; }
+.al-wa-hint .btn { margin-left: 2px; }

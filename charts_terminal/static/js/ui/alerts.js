@@ -136,7 +136,22 @@ export function openAlertDialog({ pane = ctx?.active(), alert = null, price = nu
     msg.addEventListener('keydown', (e) => e.stopPropagation());
     const mr = el('div', 'ds-row al-msg'); mr.innerHTML = '<span>Message</span>'; mr.append(msg); body.append(mr);
     const ck = (k, label) => { const l = el('label', 'al-ck'); const i = el('input'); i.type = 'checkbox'; i.checked = a.notify?.[k] !== false; i.onchange = () => { a.notify = { ...(a.notify || {}), [k]: i.checked }; }; l.append(i, label); return l; };
-    row('Notify', ck('sound', ' Sound'), ck('desktop', ' Desktop pop-up'));
+    const wa = ck('whatsapp', ' WhatsApp');
+    wa.querySelector('input').checked = !!a.notify?.whatsapp;
+    const waHint = el('span', 'al-wa-hint muted');
+    row('Notify', ck('sound', ' Sound'), ck('desktop', ' Desktop pop-up'), wa, waHint);
+    api.get('/api/whatsapp').then((st) => {
+      if (!st.configured) {
+        waHint.textContent = 'not set up yet';
+        waHint.title = `WhatsApp needs ${(st.missing || []).join(', ') || 'setup'} in deployment/.env on the VPS`;
+      } else {
+        const t = el('button', 'btn tiny', 'Send test');
+        t.title = `Sends a test message to ${st.to}`;
+        t.onclick = async () => { t.disabled = true; const r = await api.req('POST', '/api/whatsapp/test', {}).catch((e) => ({ ok: false, msg: e.message })); toast(r.msg, r.ok ? 'info' : 'err', 6000); t.disabled = false; };
+        waHint.append(t);
+        if (st.last_error) { waHint.title = `Last error: ${st.last_error}`; }
+      }
+    }).catch(() => {});
   };
   render();
   const close = () => { back.remove(); document.removeEventListener('keydown', key, true); };

@@ -9,9 +9,9 @@ import {
 } from '../../vendor/lightweight-charts.standalone.production.mjs';
 import { api } from '../core/api.js';
 import { stream } from '../core/stream.js';
-import { parseTf, bucket, inSession, tfSeconds, tfLabel, fmtTime, nowChartTime } from '../core/tf.js';
+import { parseTf, bucket, inSession, tfSeconds, tfLabel, fmtTime, nowChartTime, barCloseIn, fmtCountdown } from '../core/tf.js';
 import { buildData, lastPoint, seriesKind, isBrickType } from './types.js';
-import { Emitter, el, fmtNum, fmtVol, decimalsOf } from '../core/util.js';
+import { Emitter, el, fmtNum, fmtVol, decimalsOf, toast } from '../core/util.js';
 import { SessionBreaks } from './sessionbreaks.js';
 
 const KIND_DEF = { Candlestick: CandlestickSeries, Bar: BarSeries, Line: LineSeries, Area: AreaSeries,
@@ -247,6 +247,12 @@ export class ChartPane {
       this._renderAll(true);
       this.source = 'error';
       this.note = e.message;
+      // intraday needs Kite but daily candles exist offline: show daily instead of an error
+      if (/needs Kite/i.test(e.message) && /pick 1D/.test(e.message) && this.tf.kind !== 'D') {
+        toast(`${this.inst?.symbol || ''}: intraday candles need Kite (it logs in at 09:00 IST on trading days) — showing daily candles.`, 'info', 7000);
+        this.setTf('D');
+        return;
+      }
       this._showMsg(e.message, true, this._fallbackTfs(e.message));
     } finally {
       if (gen === this._gen) this.loading = false;
@@ -580,9 +586,30 @@ export class ChartPane {
       mk('indexed', '100', 'Indexed to 100'), mk('auto', 'auto', 'Auto-fit the price scale'));
     this.bottom.append(left, right);
     this._refreshBottom();
+    this.countdown = el('div', 'pane-cd');
+    this.countdown.title = 'Time left until this bar closes';
+    this.root.append(this.countdown);
     this._clockTimer = setInterval(() => {
       this.clock.textContent = `${fmtTime(nowChartTime(), true, true).slice(4)} IST`;
+      this._paintCountdown();
     }, 1000);
+  }
+
+  /** Time to the bar's close, under the last-price label on the price scale (like TradingView). */
+  _paintCountdown() {
+    const c = this.countdown, b = this.bars?.[this.bars.length - 1];
+    const left = b && this.series && this.inst ? barCloseIn(this.tf, this.inst.exchange) : null;
+    const y = left !== null ? this.series.priceToCoordinate(b[4]) : null;
+    const w = this.chart.priceScale('right').width();
+    if (left === null || y === null || !w || y < 0 || y > this.box.clientHeight || this.settings.get().lastValue === false) {
+      c.hidden = true; return;
+    }
+    c.hidden = false;
+    c.textContent = fmtCountdown(left);
+    c.style.width = `${w}px`;
+    c.style.left = `${this.box.offsetLeft + this.box.clientWidth - w}px`;
+    c.style.top = `${this.box.offsetTop + y + 10}px`;
+    c.style.background = b[4] >= b[1] ? this.settings.get().up : this.settings.get().down;
   }
 
   _refreshBottom() {

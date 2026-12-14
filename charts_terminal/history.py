@@ -45,13 +45,26 @@ class KiteSource:
         self._token_date = None
         self._lock = threading.Lock()
         self._last_call = 0.0
+        self.pace = KITE_PACE_S          # seconds between history calls (the night prefetch lowers it)
         self.error = ""
 
+    @staticmethod
+    def token_valid(token_date: str, now: dt.datetime | None = None) -> bool:
+        """A Kite login is good until 06:00 IST the next morning (so after midnight too)."""
+        try:
+            d = dt.date.fromisoformat(token_date)
+        except (TypeError, ValueError):
+            return False
+        now = now or ist_now()
+        until = dt.datetime.combine(d + dt.timedelta(days=1), dt.time(6, 0), tzinfo=now.tzinfo)
+        return d <= now.date() and now < until
+
     def client(self):
-        """A KiteConnect on today's token, or None (with self.error saying why)."""
+        """A KiteConnect on a token that is still valid, or None (with self.error saying why)."""
         today = ist_now().date().isoformat()
-        if self._kite is not None and self._token_date == today:
+        if self._kite is not None and self.token_valid(self._token_date):
             return self._kite
+        self._kite = None
         load_env()
         key = os.getenv("KITE_API_KEY", "")
         f = REPO / "deployment" / "zerodha_token.json"
@@ -63,13 +76,13 @@ class KiteSource:
         if not key:
             self.error = "KITE_API_KEY not set"
             return None
-        if d.get("date") != today:
+        if not self.token_valid(d.get("date")):
             self.error = f"Kite token is from {d.get('date')} (today {today})"
             return None
         from kiteconnect import KiteConnect
         k = KiteConnect(api_key=key)
         k.set_access_token(d.get("access_token", ""))
-        self._kite, self._token_date, self.error = k, today, ""
+        self._kite, self._token_date, self.error = k, d.get("date"), ""
         return k
 
     def available(self) -> bool:
@@ -86,7 +99,7 @@ class KiteSource:
         while a <= end:
             b = min(end, a + dt.timedelta(days=span - 1))
             with self._lock:
-                wait = KITE_PACE_S - (time.monotonic() - self._last_call)
+                wait = self.pace - (time.monotonic() - self._last_call)
                 if wait > 0:
                     time.sleep(wait)
                 try:
@@ -338,7 +351,25 @@ class HistoryService:
                 note = f"Saved Kite candles — Kite unavailable ({self.kite.error}). Data ends {when}. {extra}".strip()
                 note = f"{note} {I.describe(rep)}".strip()
                 return _answer(got.tail(count), "kite-cache", len(got) <= count and not more, note)
-        # offline fallback 2: the archives
+        # offline fallback 2: options and futures from NSE's end-of-day F&O files (daily candles, ~4 months)
+        if bm is None and inst.exchange == "NFO" and inst.kind in ("CE", "PE", "FUT"):
+            raw = self.eod.fo_daily(inst.root, inst.expiry, inst.strike, inst.kind)
+            if before is not None:
+                raw = raw[raw["t"] < before]
+            if len(raw) and tf.kind in ("D", "W", "M"):
+                got = raw if (tf.kind == "D" and tf.n == 1) else A.aggregate(raw, tf, exch)
+                first = A.chart_time_to_ist(int(raw["t"].iloc[0]))
+                last = A.chart_time_to_ist(int(raw["t"].iloc[-1]))
+                note = (f"NSE end-of-day F&O files — Kite is off ({self.kite.error}; it logs in at 09:00 IST). "
+                        f"Daily candles {first:%d-%b-%Y} to {last:%d-%b-%Y}.")
+                return _answer(got.tail(count), "nse-eod", True, note)
+            if len(raw):
+                raise NoData(f"Intraday {inst.symbol} needs Kite ({self.kite.error}; it logs in at 09:00 IST). "
+                             f"Daily charts are available from NSE's end-of-day files — pick 1D.")
+            if before is None:
+                raise NoData(f"No candles for {inst.symbol} yet: Kite is off ({self.kite.error}; it logs in at "
+                             f"09:00 IST) and NSE's end-of-day files show no trades in it.")
+        # offline fallback 3: the archives
         if tf.kind in ("D", "W", "M") and self.local.has_daily(inst.symbol, inst.kind):
             raw = self.local.daily(inst.token, inst.symbol, inst.kind)
             if before is not None:

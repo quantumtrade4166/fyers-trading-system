@@ -179,7 +179,8 @@ def validate(a: dict, inst) -> dict:
         out["freq"] = "once_per_bar"
     out["active"] = bool(a.get("active", True))
     out["notify"] = {"sound": bool((a.get("notify") or {}).get("sound", True)),
-                     "desktop": bool((a.get("notify") or {}).get("desktop", True))}
+                     "desktop": bool((a.get("notify") or {}).get("desktop", True)),
+                     "whatsapp": bool((a.get("notify") or {}).get("whatsapp", False))}
     out["id"] = out["id"] or uuid.uuid4().hex[:12]
     out["name"] = (out["name"] or describe(out))[:120]
     out["message"] = (out["message"] or "")[:500]

@@ -63,6 +63,11 @@ def get_bars(day, exp, k, yf):
     return out
 
 
+LO, HI, TAG = 1.0, 50.0, ""          # price band (LO, HI): open must be > LO and < HI
+EXPIRY_ONLY = False                  # --expiry: only days that are the expiry day (DTE 0)
+TGTS = [0.0]                         # --targets 0 1.5 2 : R multiples (0 = stop/15:15 only)
+
+
 def run(year):
     yfile = ROOT / f"data/BREEZE_OPTIONS/NIFTY/{year}/ohlcv_1minute.parquet"
     yd = pd.read_parquet(yfile, columns=["datetime", "expiry", "strike_price", "option_type",
@@ -73,8 +78,10 @@ def run(year):
     yf = {(str(k[0])[:10], int(k[1]), k[2]): g for k, g in yf.items()}
     rows, days = [], 0
     for day, so in opens[opens.index.year == year].items():
-        days += 1
         exp = next(e for e in cal if e >= day)
+        if EXPIRY_ONLY and exp != day:
+            continue
+        days += 1
         qty = B.lot_size(exp); ds = str(day.date())
         atm = int(round(so / 50) * 50)
         pick = None
@@ -83,40 +90,52 @@ def run(year):
             if b is None:
                 continue
             o = b["open"][0]
-            if o < 1:
+            if o <= LO if LO > 1 else o < 1:
                 break
-            if o >= 50:
+            if o >= HI:
                 continue
             h = b["high"][:5].max(); l = b["low"][:5].min()
             if h - o <= 0.05:
                 pick = (k, b, o, h, l)
                 break
         if pick is None:
-            rows.append((ds, (exp - day).days, None, None, None, "no signal", np.nan, np.nan, 0, 0.0, 0.0, 0.0))
+            rows.append((ds, (exp - day).days, None, None, None, "no signal", np.nan, np.nan, 0, 0.0, 0.0, 0.0, ""))
             continue
         k, b, o, h, l = pick
-        for mode, name in ((0, "09:20 close"), (1, "break of low")):
+        for (mode, name), tg in [(m_, t_) for m_ in ((0, "09:20 close"), (1, "break of low")) for t_ in TGTS]:
+            rule = "stop/15:15" if tg == 0 else f"target {tg:g}R"
             ent, xit, ei, xi = B.sim(b["open"], b["high"], b["low"], b["close"], b["high"], b["low"], True,
-                                     b["high"], b["low"], -1, 5, mode, -l, 0, h, h, 0, False, 0, B.NOX, B.SLIP)
+                                     b["high"], b["low"], -1, 5, mode, -l, 0, h, h, float(tg), False, 0, B.NOX, B.SLIP)
             if ei < 0:
-                rows.append((ds, (exp - day).days, k - atm, o, h, name + " - no fill", np.nan, np.nan, 0, 0.0, 0.0, 0.0))
+                rows.append((ds, (exp - day).days, k - atm, o, h, name + " - no fill", np.nan, np.nan, 0, 0.0, 0.0, 0.0, rule))
                 continue
             pts = ent - xit
             cost = B.C.statutory_costs(ent, xit, qty, ds)["total"]
             why = "stop" if xit >= h else ("15:15" if xi >= B.T_EXIT else "other")
-            rows.append((ds, (exp - day).days, k - atm, o, h, name, ent, xit, xi, pts, pts * qty - cost, cost))
+            rows.append((ds, (exp - day).days, k - atm, o, h, name, ent, xit, xi, pts, pts * qty - cost, cost, rule))
     dl.flush()
     t = pd.DataFrame(rows, columns=["date", "dte", "otm_pts", "open", "stop", "entry_mode", "entry", "exit",
-                                    "exit_bar", "pts", "net", "cost"])
-    t.to_csv(OUT / f"ce50_trades_{year}.csv", index=False)
+                                    "exit_bar", "pts", "net", "cost", "exit_rule"])
+    t.to_csv(OUT / f"ce50{TAG}_trades_{year}.csv", index=False)
     print(f"{year}: {days} days, {calls} API calls so far", flush=True)
     return t
 
 
 if __name__ == "__main__":
+    args = sys.argv[1:]
+    if "--band" in args:
+        i = args.index("--band"); LO, HI = float(args[i + 1]), float(args[i + 2])
+        TAG = f"_{int(LO)}_{int(HI)}"; args = args[:i] + args[i + 3:]
+    if "--expiry" in args:
+        EXPIRY_ONLY = True; TAG += "_expiry"; args.remove("--expiry")
+    if "--targets" in args:
+        i = args.index("--targets"); j = i + 1
+        while j < len(args) and not (args[j].isdigit() and len(args[j]) == 4):   # stop at a year
+            j += 1
+        TGTS = [float(x) for x in args[i + 1:j]]; TAG += "_tg"; args = args[:i] + args[j:]
     bd._ensure_client()
     try:
-        for y in sys.argv[1:]:
+        for y in args:
             run(int(y))
     finally:
         dl.flush()

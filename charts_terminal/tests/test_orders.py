@@ -210,7 +210,9 @@ def test_drawing_trading_clock_js():
                        capture_output=True, text=True, check=True)
     o = json.loads(r.stdout)
     assert o == {"weekend": 0, "friToMon": 1, "satEqMon": True, "days": 22, "bars5": 1650, "round": True,
-                 "next": "2026-12-07T09:20"}
+                 "next": "2026-12-07T09:20",
+                 "cd": [150, 120, 600, 5400, 174600, 88200, None, None, 900],
+                 "fmt": ["02:30", "1:02:05", "2d 00h"]}
 
 
 def _asgi_get(app, path):
@@ -243,3 +245,30 @@ def test_static_versioned_urls():
     assert st == 200 and "impliedVol" in body and "immutable" in h["cache-control"]
     assert _asgi_get(S.app, "/static/js/ui/payoff.js")[1]["cache-control"] == "no-cache"
     assert _asgi_get(S.app, f"/static/v/{v}/js/nope.js")[0] == 404
+
+
+def test_fo_daily_from_slim_days(tmp_path, monkeypatch):
+    """Offline option / futures charts: daily candles from NSE's F&O files (slim copies), untraded days skipped."""
+    import datetime as dt
+    import pandas as pd
+    from charts_terminal import eod
+    monkeypatch.setattr(eod, "SLIM", tmp_path)
+    E = eod.EodFiles(fetch=lambda seg, d: None)
+
+    def day(o, c, vol):
+        return pd.DataFrame({"TckrSymb": ["360ONE", "360ONE", "ABB"], "XpryDt": ["2026-12-29"] * 3,
+                             "FinInstrmTp": ["STO", "STF", "STO"], "OptnTp": ["PE", "", "PE"],
+                             "StrkPric": [1160.0, None, 1160.0], "OpnPric": [o, 1200.0, 9.0],
+                             "HghPric": [None if o is None else max(o, c) + 1, 1210.0, 9.0],
+                             "LwPric": [None if o is None else min(o, c) - 1, 1190.0, 9.0],
+                             "ClsPric": [c, 1205.0, 9.0], "TtlTradgVol": [vol, 10, 1], "OpnIntrst": [500, 900, 1]})
+    eod._write_slim(dt.date(2026, 12, 8), day(20.0, 12.35, 161))
+    eod._write_slim(dt.date(2026, 12, 9), day(None, None, 0))          # listed, not traded
+    eod._write_slim(dt.date(2026, 12, 10), day(11.55, 9.70, 127))
+    pe = E.fo_daily("360one", "2026-12-29", 1160, "PE")
+    assert pe["c"].tolist() == [12.35, 9.70] and pe["v"].tolist() == [161, 127]
+    assert pe["t"].tolist() == [1796688000, 1796860800]                 # 08-Dec, 10-Dec at 00:00 chart time
+    fut = E.fo_daily("360ONE", "2026-12-29", None, "FUT")
+    assert len(fut) == 3 and fut["c"].iloc[0] == 1205.0
+    assert E.fo_daily("360ONE", "2026-12-29", 1200, "PE").empty
+    assert E.slim_span() == (dt.date(2026, 12, 8), dt.date(2026, 12, 10), 3)

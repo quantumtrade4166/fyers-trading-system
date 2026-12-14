@@ -322,7 +322,7 @@ function addPane(host) {
   L.events.on('edit-text', (d) => editText(L, d));
   const IM = new IndicatorManager(p, { defaults: () => app.indDefaults });
   app.inds.set(p, IM);
-  IM.events.on('change', saveLast);
+  IM.events.on('change', () => { saveLast(); if (p === app.active) app.side.drawbar?.refresh(); });
   IM.events.on('settings', (I) => openIndSettings(IM, I, { onSaveDefault: saveIndDefault }));
   IM.events.on('save-default', saveIndDefault);
   return p;
@@ -340,7 +340,7 @@ function setActive(p) {
   if (prev) app.layers.get(prev)?.select(null);
   app.active = p;
   app.panes.forEach((x) => x.root.classList.toggle('active', x === p));
-  renderSymbol(); renderTfButtons(); renderTypeButton(); renderUndo();
+  renderSymbol(); renderTfButtons(); renderTypeButton(); renderUndo(); app.side.drawbar?.refresh();
   if (p.inst) { app.side.info.show(p.inst); highlightLists(p.inst.token); }
   renderChainButton();
   app.side.style.show(layer()?.current());
@@ -708,6 +708,23 @@ function buildSidebar() {
 }
 
 // ── keyboard ───────────────────────────────────────────────────────────────
+/** Up / down arrows: open the previous / next symbol of the list on show (watchlist, or the F&O list). */
+function stepList(dir) {
+  const side = document.getElementById('sidebar');
+  const fno = app.prefs.sideTab === 'fno' && !side?.classList.contains('collapsed') && app.side.fno;
+  const box = fno ? app.side.fno.root : app.side.watch.body;
+  const all = [...box.querySelectorAll(fno ? '.fno-row' : '.wl-row')];
+  const shown = all.filter((r) => r.offsetParent !== null);       // skips folded sections; all rows when the panel is shut
+  const rows = shown.length ? shown : all;
+  if (!rows.length) return;
+  const i = rows.findIndex((r) => r.classList.contains('active'));
+  const next = rows[i < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, i + dir))];
+  if (next === rows[i]) return;
+  const key = fno ? `[data-sym="${CSS.escape(next.dataset.sym || '')}"]` : `[data-token="${next.dataset.token}"]`;
+  next.click();                                       // the F&O list re-renders its rows on a click
+  (box.querySelector(`${fno ? '.fno-row' : '.wl-row'}${key}`) || next).scrollIntoView({ block: 'nearest' });
+}
+
 function onKey(e) {
   const tag = (e.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
@@ -730,6 +747,7 @@ function onKey(e) {
   if ((e.ctrlKey || e.metaKey) && (k === 's' || k === 'S')) { saveWorkspace(); e.preventDefault(); return; }
   if (e.ctrlKey || e.metaKey) return;
   if (k === '/') { openIndicators(inds()); e.preventDefault(); return; }
+  if ((k === 'ArrowUp' || k === 'ArrowDown') && !e.shiftKey) { stepList(k === 'ArrowDown' ? 1 : -1); e.preventDefault(); return; }
   if (/^[a-zA-Z]$/.test(k)) { search(k); e.preventDefault(); return; }
   if (/^[0-9,]$/.test(k)) { askTf(k === ',' ? '' : k); e.preventDefault(); }
 }
@@ -756,6 +774,7 @@ async function boot() {
   app.side.style = new StyleBar(document.getElementById('stylebar-host'), layer);
   app.side.drawbar = new DrawBar(document.getElementById('drawbar'), {
     getLayer: layer,
+    getInds: () => inds(),
     onCursor: setCursor,
     onClearAll: () => {
       const L = layer();

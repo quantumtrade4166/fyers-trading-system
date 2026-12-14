@@ -32,6 +32,8 @@ export const DRAW_ICONS = {
   long: s('<rect x="5" y="5" width="18" height="9" fill="currentColor" fill-opacity=".25"/><rect x="5" y="14" width="18" height="6"/><path d="M8 11l3-3 3 3"/>'),
   short: s('<rect x="5" y="8" width="18" height="6"/><rect x="5" y="14" width="18" height="9" fill="currentColor" fill-opacity=".25"/><path d="M8 17l3 3 3-3"/>'),
   pricerange: s('<path d="M5 5h18M5 23h18M14 7v15M11 10l3-3 3 3"/>'),
+  vprofile: s('<path d="M5 5v18h18"/><path d="M23 8h-9M23 11h-13M23 14h-6M23 17h-11M23 20h-4" stroke-width="2"/>'),
+  sessvp: s('<path d="M5 5v18h18"/><path d="M12 8h-5M12 11h-5M12 14h-3M22 8h-5M22 11h-5M22 14h-3" stroke-width="2"/><path d="M14 5v18" stroke-dasharray="2 2"/>'),
   fixedvp: s('<path d="M6 5v18M22 5v18"/><path d="M6 8h7M6 11h10M6 14h13M6 17h9M6 20h5" stroke-width="2"/>'),
   daterange: s('<path d="M5 5v18M23 5v18M7 14h15M19 11l3 3-3 3"/>'),
   dprange: s('<rect x="5" y="5" width="18" height="18"/><path d="M14 7v14M7 14h14"/>'),

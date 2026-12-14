@@ -155,22 +155,25 @@ export class DrawingLayer {
     // outside the loaded bars: count trading time (session, weekdays), never nights and weekends
     const sess = sessionOf(p.inst?.exchange), unit = barTradingSecs(p.tf, sess);
     const U = (t) => tradingSecs(t, sess) / unit;
-    const coarse = p.tf.kind === 'D' || p.tf.kind === 'W' || p.tf.kind === 'M';
     const l = (t) => {
       if (!n) return 0;
       if (t <= pts[0].time) return U(t) - U(pts[0].time);
       if (t >= pts[n - 1].time) return n - 1 + U(t) - U(pts[n - 1].time);
       let lo = 0, hi = n - 1;
       while (hi - lo > 1) { const m = (lo + hi) >> 1; if (pts[m].time <= t) lo = m; else hi = m; }
-      if (coarse) return lo;           // an intraday point sits on its day's (week's, month's) candle
-      return lo + (t - pts[lo].time) / (pts[hi].time - pts[lo].time);
+      // between two bars: trading time too, so a point in a night / weekend gap sits on the next open on every
+      // timeframe, a daily point (00:00) on that day's first intraday bar, and an intraday point at its share of the day
+      const a = U(pts[lo].time), b = U(pts[hi].time);
+      return b > a ? lo + Math.min(1, Math.max(0, (U(t) - a) / (b - a))) : lo;
     };
     const t = (L) => {
       if (!n) return 0;
       if (L <= 0) return fromTradingSecs(tradingSecs(pts[0].time, sess) + L * unit, sess);
       if (L >= n - 1) return fromTradingSecs(tradingSecs(pts[n - 1].time, sess) + (L - (n - 1)) * unit, sess);
       const i = Math.floor(L), f = L - i;
-      return pts[i].time + f * (pts[i + 1].time - pts[i].time);
+      if (!f) return pts[i].time;
+      const a = tradingSecs(pts[i].time, sess), b = tradingSecs(pts[i + 1].time, sess);
+      return fromTradingSecs(a + f * (b - a), sess);
     };
     const dec = decimalsOf(p.inst?.tick ?? 0.05);
     return {
