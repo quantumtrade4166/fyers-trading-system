@@ -377,7 +377,9 @@ def _maybe_attach_controller(book, idx, date_str, pick, meta):
             entry_cutoff=_PARAMS.get("entry_cutoff", "14:30"),
             square_off=_PARAMS.get("square_off", "15:15"),
             mode="paper", allow_live=lo.get("allow_live", False), kite=kite,
-            kite_syms=kite_syms, product=_PARAMS.get("product", "MIS"))
+            kite_syms=kite_syms, product=_PARAMS.get("product", "MIS"),
+            expiry=pick.get("expiry"), ce_strike=pick.get("ce_strike"),
+            pe_strike=pick.get("pe_strike"))
         if book.candles:                          # seed VWAP + state from the morning
             ctrl.seed(list(book.candles), lambda comb: (round(comb / 2, 2), round(comb / 2, 2)))
         ctrl.reconcile_broker()                   # recover any REAL position (restart-safe)

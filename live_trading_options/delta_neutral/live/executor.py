@@ -114,18 +114,23 @@ class Executor:
         return Fill(f"paper-{kind}-{self._paper_seq}", price, self._clock())
 
     # ── entries / exits ──────────────────────────────────────────────────
-    def sell(self, leg, mark: float) -> Fill:
-        """Short one leg. Returns a Fill; `Fill.ok` is False if it never filled."""
+    def sell(self, leg, mark: float, tag: str = None) -> Fill:
+        """Short one leg. Returns a Fill; `Fill.ok` is False if it never filled.
+        `tag` overrides the strategy tag (the hedge uses its own so wings are never
+        netted into the strangle's own-book reconcile)."""
         if not self.is_live:
             return self._paper_fill("sell", mark)
-        return self._live_order(leg, SELL, mark, "entry")
+        return self._live_order(leg, SELL, mark, "entry", tag=tag)
 
-    def buy(self, leg, mark: float, kind: str = "exit", urgency: float = 1.0) -> Fill:
+    def buy(self, leg, mark: float, kind: str = "exit", urgency: float = 1.0,
+            tag: str = None, qty: int = None) -> Fill:
         """Cover one leg. `urgency` widens how far through the book we are willing
-        to reach — used by the retry loop when a cover will not fill."""
+        to reach — used by the retry loop when a cover will not fill. `tag` overrides
+        the strategy tag (hedge wings use their own). `qty` buys back only part of the
+        leg (a rebalance trim) instead of its whole size."""
         if not self.is_live:
             return self._paper_fill("buy", mark)
-        return self._live_order(leg, BUY, mark, kind, urgency=urgency)
+        return self._live_order(leg, BUY, mark, kind, urgency=urgency, tag=tag, qty=qty)
 
     def _limit_price(self, side: str, mark: float, buf: float) -> float:
         if not mark or mark <= 0:                  # no mark yet → uncapped marketable
@@ -133,7 +138,7 @@ class Executor:
         return mark * (1 - buf) if side == SELL else mark * (1 + buf)
 
     def _live_order(self, leg, side: str, mark: float, kind: str,
-                    urgency: float = 1.0) -> Fill:
+                    urgency: float = 1.0, tag: str = None, qty: int = None) -> Fill:
         """Place a marketable LIMIT and poll for the fill, escalating on a laggard.
         Cancels anything that will not fill so nothing rests unnoticed.
 
@@ -143,17 +148,18 @@ class Executor:
         be far too tight (never fills) or far too wide (sweeps a thin book)."""
         import time
         last_oid = None
+        q = qty or leg.qty          # `qty` buys/sells only PART of the leg (rebalance trim)
         for attempt, buf in enumerate(_MKT_BUFS):
             # cushion grows with the rung AND with urgency, but in TICKS against
             # real levels rather than as a percentage of a stale mark
             cushion = int((2 + attempt * 4) * max(1.0, urgency))
             price = kx.marketable_price(
-                self.kite, leg.exchange, leg.tradingsymbol, side, leg.qty,
+                self.kite, leg.exchange, leg.tradingsymbol, side, q,
                 fallback=self._limit_price(side, mark, buf), cushion_ticks=cushion)
             try:
                 oid = kx.place_limit_verified(self.kite, leg.tradingsymbol, leg.exchange,
-                                              side, leg.qty, price,
-                                              leg.product or self.product, self.tag)
+                                              side, q, price,
+                                              leg.product or self.product, tag or self.tag)
             except Exception as e:
                 # REJECTED comes back as a Fill, not an exception. A raise here
                 # unwinds the whole tick: the strategy never logs it, the snapshot

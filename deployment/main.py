@@ -712,13 +712,17 @@ async def api_strangle_get_control(index: str = "NIFTY", broker: str = "zerodha"
 @app.post("/api/strangle/live_control")
 async def api_strangle_set_control(index: str = "NIFTY", broker: str = "zerodha",
                                    mode: str = None, kill: bool = None,
-                                   qty: int = None, mtm_stop: float = None):
-    """KILL switch / Paper-Live toggle + size/MTM override for ONE index+broker. Writes the
-    flag file the matching controller reads (Zerodha: {INDEX}; Kotak: KOTAK_{INDEX}).
+                                   qty: int = None, mtm_stop: float = None,
+                                   hedge_premium: float = None, hedge_delay: int = None,
+                                   reduce_lots: bool = None):
+    """KILL switch / Paper-Live toggle + size/MTM override + auto-hedge for ONE index+broker.
+    Writes the flag file the matching controller reads (Zerodha: {INDEX}; Kotak: KOTAK_{INDEX}).
 
     qty (if given) must be a positive multiple of the index lot size, 1..15 lots — the
     server-side guard behind the browser validation. mtm_stop (if given) must be > 0.
-    Rejected values return {"error": ...} and NOTHING is written."""
+    hedge_premium (₹/wing, Zerodha only): 0 disables; >0 buys a far-OTM CE+PE each trading
+    nearest that premium BEFORE the first short (margin umbrella). hedge_delay = secs wings-
+    first (0..30). reduce_lots = step lots down on a margin reject. Rejected -> {"error":...}."""
     idx = index.upper()
     if qty is not None:
         lot = _strangle_lot_sizes().get(idx)
@@ -727,8 +731,35 @@ async def api_strangle_set_control(index: str = "NIFTY", broker: str = "zerodha"
                              f"(1–{_MAX_LOTS} lots) for {idx} — got {qty}"}
     if mtm_stop is not None and mtm_stop <= 0:
         return {"error": f"mtm_stop must be > 0 — got {mtm_stop}"}
+    if hedge_premium is not None:
+        if broker != "zerodha":
+            return {"error": "auto-hedge is Zerodha-only"}
+        if hedge_premium < 0 or hedge_premium > 500:
+            return {"error": f"hedge_premium must be 0–500 ₹/wing — got {hedge_premium}"}
+    if hedge_delay is not None and (hedge_delay < 0 or hedge_delay > 30):
+        return {"error": f"hedge_delay must be 0–30 s — got {hedge_delay}"}
     return _live_control_mod().write_control(index=_flag_index(index, broker), mode=mode,
-                                             kill=kill, qty=qty, mtm_stop=mtm_stop)
+                                             kill=kill, qty=qty, mtm_stop=mtm_stop,
+                                             hedge_premium=hedge_premium, hedge_delay=hedge_delay,
+                                             reduce_lots=reduce_lots)
+
+
+@app.post("/api/strangle/enter_now")
+async def api_strangle_enter_now(index: str = "NIFTY", broker: str = "zerodha"):
+    """MANUAL 'Enter now' button: ask the RUNNING controller to enter this index right
+    now, bypassing the VWAP signal — but through the SAME entry path (hedge wings first,
+    then shorts, lots stepping DOWN on a broker margin reject). Writes a fresh epoch-secs
+    stamp the controller latches once, while armed + flat; it ignores a stale stamp on a
+    restart so the engine never self-enters. Zerodha only (the Kotak mirror follows the
+    main book, not a manual press). Does NOT arm — the strategy must already be LIVE."""
+    if broker != "zerodha":
+        return {"error": "manual entry is Zerodha-only"}
+    import time as _t
+    ts = round(_t.time(), 3)
+    c = _live_control_mod().write_control(index=_flag_index(index, broker), manual_entry=ts)
+    armed = c.get("mode") == "live"
+    return {"ok": True, "index": index.upper(), "requested": ts, "armed": armed,
+            "note": None if armed else "strategy is in PAPER — this will paper-enter, not live"}
 
 
 @app.get("/api/strangle/live_tick")
@@ -969,10 +1000,14 @@ async def api_dn_get_control(index: str = "NIFTY"):
 
 @app.post("/api/dn/control")
 async def api_dn_set_control(index: str = "NIFTY", mode: str = None, kill: bool = None,
-                             qty: int = None, mtm_stop: float = None):
-    """Arm / kill / resize for ONE index. Server-side validation behind the browser's:
-    qty must be a positive multiple of that index's lot size within the lot cap, and
-    the max loss must be positive. A rejected value writes NOTHING."""
+                             qty: int = None, mtm_stop: float = None,
+                             hedge_premium: float = None, hedge_delay: int = None,
+                             reduce_lots: bool = None):
+    """Arm / kill / resize / auto-hedge for ONE index. Server-side validation behind the
+    browser's: qty must be a positive multiple of that index's lot size within the lot cap,
+    and the max loss must be positive. hedge_premium (₹/wing, 0 = off) buys a far-OTM CE+PE
+    each trading nearest that premium BEFORE the first short; hedge_delay = secs wings-first
+    (0..30); reduce_lots steps lots down on a margin reject. A rejected value writes NOTHING."""
     idx = index.upper()
     p = _dn_params()
     if qty is not None:
@@ -983,8 +1018,14 @@ async def api_dn_set_control(index: str = "NIFTY", mode: str = None, kill: bool 
                              f"(1–{cap} lots) for {idx} — got {qty}"}
     if mtm_stop is not None and mtm_stop <= 0:
         return {"error": f"max loss must be > 0 — got {mtm_stop}"}
+    if hedge_premium is not None and (hedge_premium < 0 or hedge_premium > 500):
+        return {"error": f"hedge_premium must be 0–500 ₹/wing — got {hedge_premium}"}
+    if hedge_delay is not None and (hedge_delay < 0 or hedge_delay > 30):
+        return {"error": f"hedge_delay must be 0–30 s — got {hedge_delay}"}
     return _dn_control_mod().write_control(idx, mode=mode, kill=kill,
-                                           qty=qty, mtm_stop=mtm_stop)
+                                           qty=qty, mtm_stop=mtm_stop,
+                                           hedge_premium=hedge_premium, hedge_delay=hedge_delay,
+                                           reduce_lots=reduce_lots)
 
 
 # ── WebSocket — push updates every 60s during market hours, 5 min otherwise ──

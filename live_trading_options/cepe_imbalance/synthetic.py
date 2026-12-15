@@ -60,10 +60,10 @@ class SynToFro(CePeImbalance):
         "entry_gap": 0.0,        # entry waits while |synthetic - index carried to expiry| > this; 0 = 50 points
         # owner 1-Dec: the Premium book shape for Synthetic too (defaults = the original 3 strikes, one step, ATM)
         "strike_gap": 0.0,       # points between sold strikes on a side; 0 = the strike step
-        "strikes": 3,            # sold strikes per side, 2..6 (each gets `lots` lots)
+        "strikes": 3,            # sold strikes per side, 1..6 (each gets `lots` lots)
         "start_otm": 0,          # first sold strike = this many strikes OTM from the ATM (0 = at the ATM)
     }
-    MIN_STRIKES, MAX_STRIKES = 2, 6
+    MIN_STRIKES, MAX_STRIKES = 1, 6   # owner 15-Dec: 1 strike a side (plain strangle) allowed
     MAX_ADJ_PER_MIN = 20
     # owner 1-Dec: the entry-gap check is only for the opening (stale option prices); later in the day the
     # options can sit 25-30 pts rich of the index for real (30-Nov 14:45 entry waited 8 minutes for nothing)

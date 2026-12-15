@@ -42,7 +42,7 @@ class LiveController:
                  *, lot_size: int, lots: int, max_cycles: int, mtm_stop: float,
                  entry_cutoff: str, square_off: str, mode: str = "paper", kite=None,
                  kite_syms: dict | None = None, allow_live: bool = False,
-                 product: str = "MIS"):
+                 product: str = "MIS", expiry=None, ce_strike=None, pe_strike=None):
         self.index, self.date = index, date_str
         self.ce, self.pe, self.dte = ce_sym, pe_sym, dte
         self.lot_size, self.lots = lot_size, lots
@@ -81,6 +81,29 @@ class LiveController:
         self._open_product = {}
         self._last_fill_time = {}              # sym -> broker fill time (HH:MM:SS) of the last fill
         self._trades_allowed = dte in (0, 1)   # strategy trades ONLY DTE 0/1; else chart-only
+        # ── HEDGE umbrella (day-long protective long wings) ─────────────────
+        # Bought once before the FIRST live short, held all day, squared at EOD
+        # only AFTER the shorts are flat. See live/hedge.py + _deploy_hedge().
+        self.expiry = expiry                   # strategy expiry (date) for wing resolution
+        self.ce_strike, self.pe_strike = ce_strike, pe_strike  # short strikes; wings forced beyond
+        self.hedge_premium = None              # ₹/wing from the dashboard; None = no hedge
+        self.hedge_delay = 7                   # secs between wings confirmed and shorts firing
+        self.reduce_lots = True                # step lots down (equal legs) on a MARGIN reject
+        self.hedge = None                      # deployed-umbrella state dict (None = not up)
+        # MANUAL "Enter now" (dashboard button): a one-shot request passed through the
+        # control file as an epoch-secs stamp. _check_control latches a NEW, FRESH stamp
+        # into _manual_entry_req; on_tick fires it once while flat. _manual_entry_seen
+        # guards against re-firing — and, on an engine restart, a stale stamp already in
+        # the file is marked seen (never fired), so a restart can't trigger a surprise entry.
+        self._manual_entry_seen = 0.0
+        self._manual_entry_req = False
+        # A LIVE entry (hedge deploy + wings-first lead + shorts w/ margin step-down) can block
+        # for many seconds. on_tick runs on the Kite WS read thread, so the live entry is run on
+        # a background thread (see _enter) to keep the socket heartbeat alive. _entering is True
+        # while that worker runs — on_tick skips position management meanwhile. _entry_async=False
+        # forces the inline path (paper always inline; tests flip this to stay synchronous).
+        self._entering = False
+        self._entry_async = True
 
     # ── inputs from the tick engine ───────────────────────────────────────
     def _check_control(self):
@@ -108,6 +131,23 @@ class LiveController:
             m = c.get("mtm_stop")
             if isinstance(m, (int, float)) and m > 0:
                 self.guard.mtm_stop = abs(float(m))
+            # Hedge premium is a per-day arming choice — only read it while flat so an
+            # umbrella is never re-sized against an open short.
+            hp = c.get("hedge_premium")
+            self.hedge_premium = float(hp) if isinstance(hp, (int, float)) and hp > 0 else None
+        # delay / reduce-lots are harmless to refresh anytime
+        hd = c.get("hedge_delay")
+        if isinstance(hd, (int, float)) and hd >= 0:
+            self.hedge_delay = int(hd)
+        self.reduce_lots = bool(c.get("reduce_lots", True))
+        # MANUAL "Enter now": act on a NEW stamp only, and only if it is fresh (<120s).
+        # A stale stamp left in the file (e.g. yesterday's press, seen on restart) is
+        # marked seen but NOT fired — the engine must never self-enter on a restart.
+        mval = c.get("manual_entry")
+        if isinstance(mval, (int, float)) and mval > self._manual_entry_seen:
+            self._manual_entry_seen = mval
+            if (time.time() - mval) < 120:
+                self._manual_entry_req = True
         new_mode = c.get("mode")
         if new_mode in ("paper", "live"):
             if new_mode != self.mode:            # arm/disarm flip — audit it (with size + stop)
@@ -141,8 +181,11 @@ class LiveController:
             self.marks[self.ce] = ce_ltp
         if pe_ltp is not None:
             self.marks[self.pe] = pe_ltp
-        # MTM stop: continuously marked; on breach -> guard kills and we flatten
-        if self.ledger.open_shorts():
+        # MTM stop: continuously marked; on breach -> guard kills and we flatten.
+        # Skip while a live entry worker is mid-flight (self._entering): the position is
+        # still being built on another thread, so MTM/flatten/square-off here would act on
+        # a half-formed book. The worker owns the book until it finishes (seconds).
+        if self.ledger.open_shorts() and not self._entering:
             breached, _ = self.guard.check_mtm(self.marks)
             if breached:
                 self._flatten("MTM stop")
@@ -180,6 +223,26 @@ class LiveController:
                         self._close_leg(s, self.guard.max_cycles, "orphan_cover",
                                         self.ledger.open_short_real(s))
                     self.persist()
+        # MANUAL "Enter now" (dashboard button): an explicit human-pressed entry that
+        # bypasses the VWAP signal + cutoff, but runs the SAME _enter path (hedge wings
+        # first, then shorts, lots stepping down on a margin reject). One-shot; fires only
+        # while flat / not killed / not halted / not seeding. Independent of _trades_allowed
+        # so a manual press works even on a chart-only DTE — it's a deliberate override.
+        if self._manual_entry_req:
+            self._manual_entry_req = False
+            if (not self._seeding and not self.guard.killed and self.margin_halt is None
+                    and not self._entering
+                    and self._open is None and not self.trigger.in_pos and not self.trigger.done):
+                print(f"  [live] {self.index} MANUAL ENTER — entering now @ {round(combined, 2)} "
+                      f"(mode={self.mode})", flush=True)
+                audit.log(self.index, "MANUAL_ENTER", combined=round(combined, 2),
+                          mode=self.mode, armed=self.is_live_armed())
+                self.trigger.force_entry(combined, hm)
+            else:
+                print(f"  [live] {self.index} MANUAL ENTER ignored (seeding={self._seeding} "
+                      f"killed={self.guard.killed} open={self._open is not None} "
+                      f"in_pos={self.trigger.in_pos} done={self.trigger.done} "
+                      f"halt={self.margin_halt is not None})", flush=True)
         if self._trades_allowed:
             self.trigger.on_tick(combined, hm)
         self._write_tick(combined)             # real-time P&L / price for the Live tab
@@ -360,10 +423,63 @@ class LiveController:
             self.events.append({"t": self._hm, "type": "entry_blocked", "cycle": cycle, "why": why})
             return
         live = self.is_live_armed() and not self._seeding
+        # LIVE placement (hedge deploy + the wings-first lead + the shorts, which can step lots
+        # down over several reject/retry rounds) blocks for many seconds. on_tick runs on the
+        # Kite WS read thread, so doing that inline starves the socket heartbeat and the feed
+        # drops — the engine then RESTARTS instead of entering (the 2026-12-15 manual-entry
+        # loop). Run the live entry on a background thread so on_tick returns at once and the WS
+        # keeps its heartbeat. Paper / seed replay run INLINE (instant, no network) so the paper
+        # book, seed replay and offline tests are unchanged; `_entry_async` lets a test force the
+        # inline path to keep its assertions synchronous.
+        if live and self._entry_async:
+            if self._entering:
+                return                      # an entry already in flight — never double-fire
+            self._entering = True
+            import threading
+            threading.Thread(target=self._entry_worker,
+                             args=(combined_trigger, cycle, reason),
+                             name=f"{self.index}-entry-cyc{cycle}", daemon=True).start()
+            return
+        self._entry_body(combined_trigger, cycle, reason, live=live)
+
+    def _entry_worker(self, combined_trigger: float, cycle: int, reason: str):
+        """Run the live entry OFF the WS thread. A half-built position is never left
+        unmanaged: any unexpected error fails safe (kill + broker-verified flatten)."""
+        try:
+            self._entry_body(combined_trigger, cycle, reason, live=True)
+        except Exception as e:
+            msg = f"{type(e).__name__}: {e}"
+            print(f"  [live] {self.index} ENTRY WORKER crashed cyc{cycle}: {msg}", flush=True)
+            try:
+                audit.log(self.index, "ENTRY_WORKER_CRASH", cyc=cycle, error=msg)
+                self.guard.kill(f"entry worker crash: {msg}")
+                self._fail_safe_flatten(f"entry worker crash — {msg}")
+                self.trigger.done = True
+                self.persist()
+            except Exception:
+                pass
+        finally:
+            self._entering = False
+
+    def _entry_body(self, combined_trigger: float, cycle: int, reason: str, *, live: bool):
+        # HEDGE umbrella: raise the protective wings BEFORE the first short of the day,
+        # wait the lead delay, THEN short. Shorts NEVER fire without the wings up. Runs
+        # in PAPER too (simulated) so the umbrella is rehearsed before arming; never
+        # during seed replay (that would re-buy a wing per replayed candle).
+        if self.hedge_premium and not self._seeding and not (self.hedge and self.hedge.get("up")):
+            if not self._deploy_hedge(cycle):
+                self.events.append({"t": self._hm, "type": "entry_blocked",
+                                    "cycle": cycle, "why": "hedge wings not up"})
+                print(f"  [hedge] {self.index} wings not up — holding (no naked short)", flush=True)
+                return
+            if live and self.hedge_delay and self.hedge_delay > 0:   # lead only matters live
+                import time as _t
+                _t.sleep(min(int(self.hedge_delay), 30))   # wings-first lead, capped at 30s
         try:
             if live:
-                # fire BOTH shorts together + retry a laggard (smallest naked window)
-                ce_fill, pe_fill = self._sell_pair_live(cycle)
+                # fire BOTH shorts together + retry a laggard (smallest naked window);
+                # on a MARGIN reject, step lots down (legs kept equal) and retry.
+                ce_fill, pe_fill = self._enter_shorts_live(cycle)
             else:
                 ce_fill = self._sell(self.ce, cycle)
                 pe_fill = self._sell(self.pe, cycle)
@@ -484,6 +600,9 @@ class LiveController:
         # the broker. Applies to EVERY flatten: MTM-stop, kill, and the 15:14 square-off.
         if self.is_live_armed() and not self._seeding:
             self._verify_flat_with_broker(reason)
+        # umbrella comes down ONLY now that the shorts are confirmed flat — a short is
+        # never left without its wing. (paper + live; no-op when no hedge is up)
+        self._square_hedge(reason)
 
     def _broker_open_shorts(self) -> dict | None:
         """Real short qty per leg as the BROKER reports it (THIS strategy's tagged fills,
@@ -561,6 +680,211 @@ class LiveController:
         self.events.append({"t": self._hm, "type": "naked_cover", "symbol": sym,
                             "units": units, "reason": reason})
         self._buy(sym, cycle, kind="naked_cover", qty=units)
+
+    # ── HEDGE umbrella: buy day-long protective wings, square them at EOD ────
+    _HEDGE_TAG = "vwhedge"       # own broker tag so wings are NEVER counted as strategy legs
+
+    def _quote_wings(self, h: dict) -> dict:
+        """Best-effort live Fyers LTPs for the two wing symbols (for paper P&L)."""
+        try:
+            from core.fyers_client import get_client
+            from core.strike_selector import _batch_quotes
+            return _batch_quotes(get_client(), [h["ce_symbol"], h["pe_symbol"]])
+        except Exception:
+            return {}
+
+    def _hedge_marketable(self, kx, ks: dict, side: str, qty: int, ref: float) -> float:
+        """Marketable-limit price for a wing — through the touch so it fills like a market
+        order (Zerodha rejects option market orders). `ref` (the Fyers LTP at selection)
+        is the fallback when depth can't be read."""
+        buf = self._MKT_BUF
+        fallback = ref * (1 + buf) if side == BUY else max(0.05, ref * (1 - buf))
+        try:
+            px = kx.marketable_price(self.kite, ks["exchange"], ks["tradingsymbol"],
+                                     side, qty, fallback=fallback)
+            return px if px and px > 0 else round(fallback, 2)
+        except Exception:
+            return round(fallback, 2)
+
+    def _hedge_order(self, kx, ks: dict, side: str, qty: int, ref: float, cycle: int):
+        """Place ONE wing order (BUY to open / SELL to square) and poll its fill (~6s).
+        Returns the avg fill price, or None if it did not fill. Never raises."""
+        import time
+        try:
+            price = self._hedge_marketable(kx, ks, side, qty, ref)
+            oid = kx.place_limit_verified(self.kite, ks["tradingsymbol"], ks["exchange"],
+                                          side, qty, price, self.product, tag=self._HEDGE_TAG)
+            audit.log(self.index, "HEDGE_ORDER", side=side, sym=ks["tradingsymbol"],
+                      qty=qty, limit=round(price, 2), oid=oid, cyc=cycle)
+        except Exception as e:
+            audit.log(self.index, "HEDGE_ORDER_FAIL", side=side,
+                      sym=ks.get("tradingsymbol"), error=str(e)[:200])
+            return None
+        for _ in range(12):
+            try:
+                st = kx.order_status(self.kite, oid)
+            except Exception:
+                time.sleep(0.5); continue
+            if st["status"] == "COMPLETE":
+                return st.get("avg_price")
+            if st["status"] in ("REJECTED", "CANCELLED"):
+                return None
+            time.sleep(0.5)
+        try:
+            kx.cancel(self.kite, oid)
+        except Exception:
+            pass
+        return None
+
+    def _deploy_hedge(self, cycle: int) -> bool:
+        """Raise the day-long protective umbrella: BUY a far-OTM CE + PE each trading
+        nearest `hedge_premium`, same expiry + lots as the strategy, FURTHER OTM than
+        the short strikes. Returns True only when BOTH wings are up (live: filled;
+        paper: simulated) — a half-hedge is never 'up', so the strategy will not short."""
+        if self.hedge and self.hedge.get("up"):
+            return True
+        from live import hedge as H
+        live = self.is_live_armed() and not self._seeding
+        if self.expiry is None:
+            print(f"  [hedge] {self.index} no expiry known — cannot place wings", flush=True)
+            return False
+        try:
+            from core.fyers_client import get_client
+            pick = H.pick_hedge_strikes(get_client(), self.index, self.expiry,
+                                        self.hedge_premium,
+                                        beyond_ce=self.ce_strike, beyond_pe=self.pe_strike)
+        except Exception as e:
+            print(f"  [hedge] {self.index} wing selection failed: {e}", flush=True)
+            audit.log(self.index, "HEDGE_PICK_FAIL", error=str(e)[:200], premium=self.hedge_premium)
+            return False
+        h = {"ce_symbol": pick["ce_symbol"], "pe_symbol": pick["pe_symbol"],
+             "ce_strike": pick["ce_strike"], "pe_strike": pick["pe_strike"],
+             "ce_entry": pick["ce_ltp"], "pe_entry": pick["pe_ltp"],
+             "premium": self.hedge_premium, "qty": self.qty, "lots": self.lots,
+             "live": live, "up": False, "squared": False, "t": self._hm}
+        if not live:                             # paper: simulate the long wings, no real order
+            h["up"] = True; h["paper"] = True
+            h["cost"] = round((h["ce_entry"] + h["pe_entry"]) * self.qty, 2)
+            self.hedge = h
+            self.events.append({"t": self._hm, "type": "hedge_deployed", "paper": True,
+                                "ce": h["ce_symbol"], "pe": h["pe_symbol"],
+                                "ce_px": h["ce_entry"], "pe_px": h["pe_entry"], "cost": h["cost"]})
+            audit.log(self.index, "HEDGE_PAPER", ce=h["ce_symbol"], pe=h["pe_symbol"],
+                      ce_px=h["ce_entry"], pe_px=h["pe_entry"], qty=self.qty)
+            self.persist()
+            return True
+        from live import kite_executor as kx
+        got = {}
+        for opt, sym, strike, entry in (("CE", pick["ce_symbol"], pick["ce_strike"], pick["ce_ltp"]),
+                                        ("PE", pick["pe_symbol"], pick["pe_strike"], pick["pe_ltp"])):
+            try:
+                ks = kx.resolve(self.kite, self.index, self.expiry, strike, opt)
+            except Exception as e:
+                audit.log(self.index, "HEDGE_RESOLVE_FAIL", opt=opt, strike=strike, error=str(e)[:200])
+                continue
+            fill = self._hedge_order(kx, ks, BUY, self.qty, entry, cycle)
+            if fill is not None:
+                got[opt] = {"tradingsymbol": ks["tradingsymbol"], "exchange": ks["exchange"],
+                            "fill": fill}
+        if len(got) == 2:
+            h.update(up=True, kite=got, ce_fill=got["CE"]["fill"], pe_fill=got["PE"]["fill"],
+                     cost=round((got["CE"]["fill"] + got["PE"]["fill"]) * self.qty, 2))
+            self.hedge = h
+            self.events.append({"t": self._hm, "type": "hedge_deployed",
+                                "ce": h["ce_symbol"], "pe": h["pe_symbol"],
+                                "ce_px": h["ce_fill"], "pe_px": h["pe_fill"], "cost": h["cost"]})
+            audit.log(self.index, "HEDGE_LIVE", ce=h["ce_symbol"], pe=h["pe_symbol"],
+                      ce_fill=h["ce_fill"], pe_fill=h["pe_fill"], qty=self.qty, cost=h["cost"])
+            self.persist()
+            return True
+        # a wing did NOT fill — unwind any single filled wing (never half-hedged, never a
+        # stray long) and report failure so NO naked short is placed.
+        for opt, info in got.items():
+            entry = pick["ce_ltp"] if opt == "CE" else pick["pe_ltp"]
+            self._hedge_order(kx, info, SELL, self.qty, entry, cycle)
+        audit.log(self.index, "HEDGE_INCOMPLETE", got=list(got), premium=self.hedge_premium)
+        print(f"  [hedge] {self.index} wings incomplete ({list(got)}) — unwound; NO short placed", flush=True)
+        return False
+
+    def _square_hedge(self, reason: str):
+        """Take the umbrella down — SELL both wings — AFTER the shorts are flat (a short is
+        never left without its wing). Paper simulates at the live wing LTP. Idempotent."""
+        h = self.hedge
+        if not h or not h.get("up") or h.get("squared") or self._seeding:
+            return
+        qty = h["qty"]
+        live = bool(h.get("live"))
+        if not live:
+            ex = self._quote_wings(h)
+            ce_x = float(ex.get(h["ce_symbol"], 0.0) or 0.0)
+            pe_x = float(ex.get(h["pe_symbol"], 0.0) or 0.0)
+            h.update(ce_exit=round(ce_x, 2), pe_exit=round(pe_x, 2), up=False, squared=True,
+                     pnl=round(((ce_x - h["ce_entry"]) + (pe_x - h["pe_entry"])) * qty, 2))
+            self.events.append({"t": self._hm, "type": "hedge_squared", "paper": True,
+                                "pnl": h["pnl"], "reason": reason})
+            audit.log(self.index, "HEDGE_SQUARE_PAPER", pnl=h["pnl"], reason=reason[:120])
+            self.persist()
+            return
+        from live import kite_executor as kx
+        exits = {}
+        for opt in ("CE", "PE"):
+            info = (h.get("kite") or {}).get(opt)
+            if not info:
+                continue
+            entry = h["ce_entry"] if opt == "CE" else h["pe_entry"]
+            exits[opt] = self._hedge_order(kx, info, SELL, qty, entry, self.guard.max_cycles)
+        ce_x, pe_x = exits.get("CE"), exits.get("PE")
+        h.update(ce_exit=ce_x, pe_exit=pe_x, up=False, squared=True,
+                 pnl=round((((ce_x or 0) - h["ce_entry"]) + ((pe_x or 0) - h["pe_entry"])) * qty, 2))
+        self.events.append({"t": self._hm, "type": "hedge_squared", "pnl": h["pnl"], "reason": reason})
+        audit.log(self.index, "HEDGE_SQUARED", ce_exit=ce_x, pe_exit=pe_x, pnl=h["pnl"], reason=reason[:120])
+        if ce_x is None or pe_x is None:
+            print(f"  [hedge] {self.index} *** a wing did NOT square (ce={ce_x} pe={pe_x}) — CHECK BROKER ***", flush=True)
+        self.persist()
+
+    def _enter_shorts_live(self, cycle: int):
+        """Fire both shorts; on a MARGIN rejection step the lot count DOWN one at a time
+        (BOTH legs kept equal) and retry, until it deploys or reaches zero. Any partial
+        fill from a rejected attempt is covered (broker-verified) before the smaller
+        retry so the book is always flat going in. Non-margin errors propagate to
+        _enter's fail-safe handler unchanged."""
+        from live import kite_executor as kx
+        from live import hedge as H
+        attempts = H.balanced_lot_sequence(self.lots) if self.reduce_lots else [self.lots]
+        last = None
+        for lots in attempts:
+            if lots != self.lots:
+                self.lots, self.qty = lots, self.lot_size * lots
+                print(f"  [live] {self.index} MARGIN step-down → {lots} lot(s) "
+                      f"({self.qty} qty) — retrying both legs equal", flush=True)
+                self.events.append({"t": self._hm, "type": "lots_reduced",
+                                    "cycle": cycle, "lots": lots, "qty": self.qty})
+                audit.log(self.index, "LOTS_REDUCED", cyc=cycle, lots=lots, qty=self.qty)
+            try:
+                return self._sell_pair_live(cycle)
+            except Exception as e:
+                if not kx.is_margin_error(e):
+                    raise                        # non-margin → _enter fails safe
+                last = e
+                print(f"  [live] {self.index} entry MARGIN reject at {self.lots} lot(s): {e}", flush=True)
+                audit.log(self.index, "ENTRY_MARGIN", cyc=cycle, lots=self.lots, error=str(e)[:200])
+                self._cover_partial_entry(f"margin step-down at {self.lots} lots")
+        raise last if last else RuntimeError("entry failed with no lots left")
+
+    def _cover_partial_entry(self, reason: str):
+        """Close any leg that filled before a margin reject — broker-verified — WITHOUT
+        ending the day (unlike _fail_safe_flatten, which stops the trigger), so the
+        smaller-lot retry starts flat."""
+        import time as _t
+        if not (self.is_live_armed() and self.kite and self.kite_syms):
+            return
+        for _ in range(3):
+            truth = self._broker_open_shorts()
+            self.reconcile_broker()
+            if truth is not None:
+                break
+            _t.sleep(1.0)
+        self._verify_flat_with_broker(reason)
 
     # ── order placement: paper simulates; live goes through the executor ──
     def _sell(self, sym: str, cycle: int, qty: int = None) -> float:
@@ -877,6 +1201,7 @@ class LiveController:
                 "orders": [o.to_dict() for o in self.ledger.orders.values()],
                 "marks": self.marks, "realized_pnl": round(realized, 2), "mtm_pnl": mtm,
                 "mtm_series": self._mtm_series,
+                "hedge": self.hedge, "hedge_premium": self.hedge_premium,
                 "reconcile": self.guard.check_reconcile(),
                 "updated": dt.datetime.now().strftime("%H:%M:%S")}
 

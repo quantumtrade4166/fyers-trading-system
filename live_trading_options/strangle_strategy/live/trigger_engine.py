@@ -68,6 +68,24 @@ class LiveTrigger:
             self.pending = None
             self.on_entry(price, self.entries, f"limit {price} (signal {sig}) hit")
 
+    # ── MANUAL: an explicit 'Enter now' from the dashboard ────────────────
+    def force_entry(self, premium: float, hm: str) -> bool:
+        """Enter RIGHT NOW at the current premium, bypassing the VWAP signal and the
+        entry cutoff — a deliberate human press, not a rule. Still goes through the
+        SAME on_entry callback (hedge-first + lot step-down) and keeps the state
+        machine exactly consistent with a normal fill: counts the cycle, marks
+        in-position, clears any resting trigger, and tags the fill-candle so this
+        same candle's close won't also exit it. Refused only when already in a
+        position or the day is done. Returns True if it fired."""
+        if self.done or self.in_pos:
+            return False
+        self.entries += 1
+        self._entered_candle = _floor5(hm)
+        self.pending = None
+        self.in_pos = True
+        self.on_entry(round(premium, 2), self.entries, f"MANUAL entry @ {round(premium, 2)}")
+        return True
+
     # ── CANDLE CLOSE: exits, square-off, signal arming / cancel / replace ──
     def on_candle_close(self, candle: dict):
         """`candle` needs time (HH:MM), open, high, low, close, vwap."""

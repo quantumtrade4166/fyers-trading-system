@@ -2692,6 +2692,8 @@ const SCA_LOT = { NIFTY: 65, SENSEX: 20 };
 const SCA_MAX_LOTS = 15;
 let scaQtyInput = {};             // keyed by `${broker}:${index}`
 let scaMtmInput = {};
+let scaHedgeInput = {};           // ₹/wing auto-hedge premium (Zerodha only)
+let scaHedgeDelayInput = {};      // secs wings-first before the shorts fire
 function scaKey() { return scaBroker + ':' + scaIndex; }
 // append the current broker to a strangle live/control/tick URL
 function scaBk() { return '&broker=' + scaBroker; }
@@ -2842,6 +2844,7 @@ function scaEnsureChart() {
 let dnIndex = 'NIFTY', dnPollId = null, dnTickId = null, dnCdId = null;
 let dnCfg = { lot_sizes: { NIFTY: 65, SENSEX: 20 }, max_lots: 15, entry: {}, ratio: 2 };
 let dnQtyInput = {}, dnMaxLossInput = {};      // remembered edits, per index
+let dnHedgeInput = {}, dnHedgeDelayInput = {}; // auto-hedge ₹/wing + lead secs, per index
 let dnLastStatus = null, dnCountdown = null;
 
 const dnRs = v => (v === null || v === undefined || isNaN(v))
@@ -3000,6 +3003,19 @@ function dnSizeChanged() {
   return { qty, mtm, lot, lots, qtyOk, mtmOk, worst };
 }
 
+// Persist auto-hedge edits (only while editable). ₹0 = hedge off.
+function dnHedgeChanged() {
+  const hEl = document.getElementById('dn-hedge'), dEl = document.getElementById('dn-hedge-delay');
+  if (hEl && !hEl.disabled) {
+    const h = parseFloat(hEl.value);
+    dnHedgeInput[dnIndex] = Number.isFinite(h) && h >= 0 ? h : null;
+  }
+  if (dEl && !dEl.disabled) {
+    const dly = parseInt(dEl.value, 10);
+    dnHedgeDelayInput[dnIndex] = Number.isFinite(dly) && dly >= 0 ? dly : null;
+  }
+}
+
 async function dnArmConfirm() {
   const v = dnSizeChanged();
   if (!v || !v.qtyOk || !v.mtmOk) {
@@ -3007,18 +3023,26 @@ async function dnArmConfirm() {
       (document.getElementById('dn-size-note')?.textContent || ''));
     return;
   }
+  dnHedgeChanged();
+  const hedgePrem = parseFloat(document.getElementById('dn-hedge')?.value) || 0;
+  const hedgeDelay = parseInt(document.getElementById('dn-hedge-delay')?.value, 10) || 0;
+  const hedgeLine = hedgePrem > 0
+      ? 'Hedge:      BUY far-OTM CE+PE ≈₹' + hedgePrem + ' ea, ' + hedgeDelay + 's BEFORE the first short\n'
+      : 'Hedge:      none — naked shorts (full margin)\n';
   const d = dnLastStatus || {};
   if (!confirm(
       '⚠ GO LIVE — REAL ORDERS · Delta Neutral · ' + dnIndex + '\n\n' +
       'Qty:        ' + v.qty + '   (' + v.lots + ' lot' + (v.lots > 1 ? 's' : '') + ' × ' + v.lot + ')\n' +
       'Max loss:   −₹' + v.mtm + (v.worst ? '   (both legs stopping ≈ ₹' + v.worst + ')' : '') + '\n' +
+      hedgeLine +
       'Entry:      ' + (d.entry_time || '09:30') + ' at premium ≈ ' + (d.target ?? '—') +
       ',  stop ' + (d.sl ?? '—') + ' per leg\n' +
       'Adjust:     every 15 min, 1-minute window, ' + (d.ratio ?? 2) + '× rule\n' +
       'Square-off: 15:14\n\n' +
       'REAL Zerodha orders will be placed on ' + dnIndex + ' only. Each leg gets a resting\n' +
       'stop at the exchange. The KILL button still applies.\n\nArm live ' + dnIndex + ' now?')) return;
-  const r = await (await fetch(`/api/dn/control?index=${dnIndex}&mode=live&qty=${v.qty}&mtm_stop=${v.mtm}`,
+  const hedgeQs = '&hedge_premium=' + hedgePrem + '&hedge_delay=' + hedgeDelay;
+  const r = await (await fetch(`/api/dn/control?index=${dnIndex}&mode=live&qty=${v.qty}&mtm_stop=${v.mtm}` + hedgeQs,
     { method: 'POST' })).json();
   if (r && r.error) { alert('Not armed — ' + r.error); return; }
   setTimeout(dnRender, 500);
@@ -3205,6 +3229,18 @@ function dnRenderArm(d, cf, live) {
   const mtmVal = locked ? pos(cf.mtm_stop, dnCfg.max_loss || 5000)
                         : pos(dnMaxLossInput[dnIndex], pos(cf.mtm_stop, dnCfg.max_loss || 5000));
   const css = 'width:104px;background:#0b0f18;border:1px solid #2d3748;border-radius:5px;padding:3px 6px;color:#e2e8f0;font-family:ui-monospace,monospace';
+  const num0 = (v, def) => (Number.isFinite(v) && v >= 0 ? v : def);
+  const hedgeVal = locked ? num0(cf.hedge_premium, 0)
+                          : num0(dnHedgeInput[dnIndex], num0(cf.hedge_premium, 0));
+  const delayVal = locked ? num0(cf.hedge_delay, 7)
+                          : num0(dnHedgeDelayInput[dnIndex], num0(cf.hedge_delay, 7));
+  const hinfo = d && d.hedge;
+  const hedgeStatus = hinfo && hinfo.up
+      ? `<span style="color:#34d399">▲ umbrella UP — CE ${hinfo.ce_strike} @₹${hinfo.ce_fill ?? hinfo.ce_entry} · PE ${hinfo.pe_strike} @₹${hinfo.pe_fill ?? hinfo.pe_entry}${hinfo.cost!=null?` · cost ₹${hinfo.cost}`:''}</span>`
+      : (hinfo && hinfo.squared
+          ? `<span style="color:#94a3b8">umbrella squared · P&amp;L ₹${hinfo.pnl ?? 0}</span>`
+          : (hedgeVal > 0 ? `<span style="color:#fbbf24">wings buy ₹${hedgeVal} ea, ${delayVal}s before the first short</span>`
+                          : `<span style="color:#64748b">no hedge — naked shorts (full margin)</span>`));
   document.getElementById('dn-arm-box').innerHTML = `
     <div class="mb-3" style="padding:10px 12px;background:#0f1420;border:1px solid #1e2636;border-radius:8px">
       <div class="flex items-center gap-3 flex-wrap mb-2">
@@ -3220,6 +3256,16 @@ function dnRenderArm(d, cf, live) {
         ${locked
           ? `<span class="text-[10px] text-slate-500">🔒 locked while ${armed ? 'armed — STOP to change' : 'in a position'}</span>`
           : `<span class="text-[10px] text-slate-600">max ${dnCfg.max_lots} lots · multiples of ${lot}</span>`}
+      </div>
+      <div class="flex items-center gap-3 flex-wrap mb-2">
+        <span class="text-[10px] text-slate-500 uppercase">hedge · ${dnIndex}</span>
+        <label class="text-xs text-slate-400 flex items-center gap-1" title="₹ premium per protective wing — buys the far-OTM CE+PE each trading nearest this price BEFORE the first short (frees margin + caps tail). 0 = off.">₹/wing
+          <input id="dn-hedge" type="number" min="0" step="0.5" value="${hedgeVal}" ${locked ? 'disabled' : ''}
+            oninput="dnHedgeChanged()" style="${css}${locked ? ';opacity:.55' : ''}"></label>
+        <label class="text-xs text-slate-400 flex items-center gap-1" title="seconds the wings go in BEFORE the short legs (margin frees first).">lead s
+          <input id="dn-hedge-delay" type="number" min="0" max="30" step="1" value="${delayVal}" ${locked ? 'disabled' : ''}
+            oninput="dnHedgeChanged()" style="width:60px;background:#0b0f18;border:1px solid #2d3748;border-radius:5px;padding:3px 6px;color:#e2e8f0;font-family:ui-monospace,monospace${locked ? ';opacity:.55' : ''}"></label>
+        <span class="text-xs">${hedgeStatus}</span>
       </div>
       <div class="flex items-center gap-3 flex-wrap">
         <span class="text-[10px] text-slate-500 uppercase">arming · ${dnIndex}</span>
@@ -3538,6 +3584,28 @@ async function scaResume() {
   await fetch('/api/strangle/live_control?index=' + scaIndex + scaBk() + '&kill=false', { method: 'POST' });
   setTimeout(scaRenderLive, 400);
 }
+// ⚡ Enter now — manual, explicit, Zerodha only. Puts the strangle on RIGHT NOW without
+// waiting for a VWAP signal, through the SAME path as a signal entry: hedge wings first,
+// then shorts, with lots stepping DOWN automatically on a broker margin reject. The engine
+// acts on it only while armed + flat; it never self-enters on a restart (stale request).
+async function scaEnterNow() {
+  if (scaBroker !== 'zerodha') { alert('Manual entry is Zerodha-only.'); return; }
+  if (!confirm('⚡ ENTER NOW — REAL ORDERS · ' + scaIndex + '\n\n' +
+    'This puts the ' + scaIndex + ' strangle on RIGHT NOW, without waiting for a VWAP signal.\n\n' +
+    '• Hedge wings go in FIRST, then the short legs.\n' +
+    '• If Zerodha rejects on margin, lots step DOWN automatically until it fits.\n' +
+    '• The strategy must already be LIVE (armed) for REAL orders.\n\n' +
+    'Enter ' + scaIndex + ' now?')) return;
+  try {
+    const r = await (await fetch('/api/strangle/enter_now?index=' + scaIndex + '&broker=zerodha', { method: 'POST' })).json();
+    if (r && r.error) { alert('Enter now failed: ' + r.error); return; }
+    if (r && r.armed === false)
+      alert('Request sent — BUT ' + scaIndex + ' is in PAPER mode, so this will paper-enter, not place real orders.\n\nArm it (▶ GO LIVE) first for a real entry.');
+    else
+      alert('⚡ Enter-now sent for ' + scaIndex + '. The engine enters within ~1s — hedge wings first, then the shorts (lots step down if margin is tight). Watch the Live tab.');
+  } catch (e) { alert('Enter now failed: ' + e); }
+  setTimeout(scaRenderLive, 1200);
+}
 
 // Validate the qty + Max-loss inputs live (on every keystroke): qty must be a positive
 // multiple of the lot size and ≤ SCA_MAX_LOTS lots. Max loss is a rupee MAGNITUDE — the
@@ -3583,6 +3651,19 @@ function scaSizeChanged() {
   return { qty, mtm, lot, lots, qtyOk, mtmOk };
 }
 
+// Persist auto-hedge edits (only while editable). ₹0 = hedge off.
+function scaHedgeChanged() {
+  const hEl = document.getElementById('sca-hedge'), dEl = document.getElementById('sca-hedge-delay');
+  if (hEl && !hEl.disabled) {
+    const h = parseFloat(hEl.value);
+    scaHedgeInput[scaKey()] = Number.isFinite(h) && h >= 0 ? h : null;
+  }
+  if (dEl && !dEl.disabled) {
+    const dly = parseInt(dEl.value, 10);
+    scaHedgeDelayInput[scaKey()] = Number.isFinite(dly) && dly >= 0 ? dly : null;
+  }
+}
+
 // Pre-arm confirmation: validate, show the exact qty (+lots), max loss and strikes, and
 // only on an explicit YES write mode=live WITH the size + stop. The backend re-validates.
 async function scaArmConfirm() {
@@ -3597,17 +3678,29 @@ async function scaArmConfirm() {
     if (dd && dd.ce_symbol && dd.pe_symbol) strikes = dd.ce_symbol + '  /  ' + dd.pe_symbol;
   } catch (e) { /* strikes stay as the pending note */ }
   const who = scaBkName() + ' ' + scaIndex;
+  // Auto-hedge is Zerodha-only. Read the ₹/wing + lead-delay inputs (0 ₹ = no hedge).
+  scaHedgeChanged();
+  const hedgeOn = scaBroker === 'zerodha';
+  const hedgePrem = hedgeOn ? (parseFloat(document.getElementById('sca-hedge')?.value) || 0) : 0;
+  const hedgeDelay = hedgeOn ? (parseInt(document.getElementById('sca-hedge-delay')?.value, 10) || 0) : 0;
+  const hedgeLine = hedgeOn
+      ? (hedgePrem > 0
+          ? 'Hedge:      BUY far-OTM CE+PE ≈₹' + hedgePrem + ' ea, ' + hedgeDelay + 's BEFORE the first short\n'
+          : 'Hedge:      none — naked shorts (full margin)\n')
+      : '';
   if (!confirm(
       '⚠ GO LIVE — REAL ORDERS · ' + who + '\n\n' +
       'Broker:     ' + scaBkName() + (scaBroker === 'kotak' ? '  (NRML)' : '') + '\n' +
       'Qty:        ' + v.qty + '   (' + v.lots + ' lot' + (v.lots > 1 ? 's' : '') + ' × ' + v.lot + ')\n' +
       'Max loss:   −₹' + v.mtm + '   (auto square-off + stop for the day at this loss)\n' +
+      hedgeLine +
       'Strikes:    ' + strikes + '\n\n' +
       'The strategy will place REAL orders on ' + scaBkName() + ' on the next ' + scaIndex + ' signal, up to the ' +
       'configured cycles. Only DTE 0/1 days trade. The KILL button still applies. This arms ' +
       who + ' ONLY.\n\nArm live ' + who + ' orders now?')) return;
+  const hedgeQs = hedgeOn ? ('&hedge_premium=' + hedgePrem + '&hedge_delay=' + hedgeDelay) : '';
   const r = await (await fetch('/api/strangle/live_control?index=' + scaIndex + scaBk() +
-      '&mode=live&qty=' + v.qty + '&mtm_stop=' + v.mtm, { method: 'POST' })).json();
+      '&mode=live&qty=' + v.qty + '&mtm_stop=' + v.mtm + hedgeQs, { method: 'POST' })).json();
   if (r && r.error) { alert('Not armed — ' + r.error); return; }
   setTimeout(scaRenderLive, 600);
 }
@@ -3891,6 +3984,39 @@ async function scaRenderLive(keepView = false) {
   const mtmVal = locked ? posNum(cf.mtm_stop, 1000)
                         : posNum(scaMtmInput[scaKey()], posNum(cf.mtm_stop, 1000));
   const inpCss = `width:92px;background:#0b0f18;border:1px solid #2d3748;border-radius:5px;padding:3px 6px;color:#e2e8f0;font-family:ui-monospace,monospace`;
+  // Auto-hedge (Zerodha only): ₹/wing premium + wings-first delay. 0 ₹ = off.
+  const hedgeOn = scaBroker === 'zerodha';
+  const num0 = (v, def) => (Number.isFinite(v) && v >= 0 ? v : def);
+  const hedgeVal = locked ? num0(cf.hedge_premium, 0)
+                          : num0(scaHedgeInput[scaKey()], num0(cf.hedge_premium, 0));
+  const delayVal = locked ? num0(cf.hedge_delay, 7)
+                          : num0(scaHedgeDelayInput[scaKey()], num0(cf.hedge_delay, 7));
+  const hinfo = d && d.hedge;        // live hedge-umbrella state from the engine snapshot
+  const hedgeStatus = hinfo && hinfo.up
+      ? `<span style="color:#34d399">▲ umbrella UP — CE ${hinfo.ce_strike} @₹${hinfo.ce_fill ?? hinfo.ce_entry} · PE ${hinfo.pe_strike} @₹${hinfo.pe_fill ?? hinfo.pe_entry}${hinfo.cost!=null?` · cost ₹${hinfo.cost}`:''}</span>`
+      : (hinfo && hinfo.squared
+          ? `<span style="color:#94a3b8">umbrella squared · P&amp;L ₹${hinfo.pnl ?? 0}</span>`
+          : (hedgeVal > 0 ? `<span style="color:#fbbf24">wings buy ₹${hedgeVal} ea, ${delayVal}s before the first short</span>`
+                          : `<span style="color:#64748b">no hedge — naked shorts (full margin)</span>`));
+  const hedgeRow = hedgeOn ? `
+      <div class="flex items-center gap-3 flex-wrap mb-2">
+        <span class="text-[10px] text-slate-500 uppercase">hedge · ${scaIndex}</span>
+        <label class="text-xs text-slate-400 flex items-center gap-1" title="₹ premium per protective wing — buys the far-OTM CE+PE each trading nearest this price BEFORE the first short (frees margin + caps tail). 0 = off.">₹/wing
+          <input id="sca-hedge" type="number" min="0" step="0.5" value="${hedgeVal}" ${locked ? 'disabled' : ''}
+            oninput="scaHedgeChanged()" style="${inpCss}${locked ? ';opacity:.55' : ''}"></label>
+        <label class="text-xs text-slate-400 flex items-center gap-1" title="seconds the wings go in BEFORE the strategy's short legs (margin frees first).">lead s
+          <input id="sca-hedge-delay" type="number" min="0" max="30" step="1" value="${delayVal}" ${locked ? 'disabled' : ''}
+            oninput="scaHedgeChanged()" style="width:60px;background:#0b0f18;border:1px solid #2d3748;border-radius:5px;padding:3px 6px;color:#e2e8f0;font-family:ui-monospace,monospace${locked ? ';opacity:.55' : ''}"></label>
+        <span class="text-xs">${hedgeStatus}</span>
+      </div>` : '';
+  // ⚡ Enter now — manual entry button (Zerodha only). Shown when armed-live, not killed, on
+  // today's view; disabled when already in a position. Runs hedge-first + lot step-down.
+  const scaInPos = !!(d && d.open);
+  const enterNowBtn = (scaBroker === 'zerodha' && cfArmed && !killed && isTodayView)
+    ? `<button id="sca-enternow-btn" onclick="scaEnterNow()" ${scaInPos ? 'disabled' : ''}
+         title="${scaInPos ? 'already in a position' : 'enter the strangle NOW — hedge wings first, then shorts; lots step down on a margin reject'}"
+         style="padding:6px 16px;border-radius:6px;font-weight:800;font-size:13px;cursor:${scaInPos ? 'not-allowed' : 'pointer'};border:1px solid #92400e;background:${scaInPos ? '#2a2414' : '#b45309'};color:${scaInPos ? '#8a7a55' : '#fff'}${scaInPos ? ';opacity:.6' : ''}">⚡ Enter now${scaInPos ? ' (in position)' : ''}</button>`
+    : '';
   const armBox = `
     <div class="mb-3" style="padding:10px 12px;background:#0f1420;border:1px solid #1e2636;border-radius:8px">
       <div class="flex items-center gap-2 flex-wrap mb-2" style="border-bottom:1px solid #1e2636;padding-bottom:8px">
@@ -3911,6 +4037,7 @@ async function scaRenderLive(keepView = false) {
         <span id="sca-size-note" class="text-xs font-medium"></span>
         ${locked ? `<span class="text-[10px] text-slate-500">🔒 locked while ${cfArmed ? 'armed — STOP to change' : 'in a position'}</span>` : `<span class="text-[10px] text-slate-600">max ${SCA_MAX_LOTS} lots · multiples of ${lot}</span>`}
       </div>
+      ${hedgeRow}
       <div class="flex items-center gap-3 flex-wrap">
         <span class="text-[10px] text-slate-500 uppercase">arming · ${scaIndex}</span>
         <button id="sca-golive-btn" onclick="${cfArmed ? `scaSetMode('paper')` : `scaArmConfirm()`}"
@@ -3918,6 +4045,7 @@ async function scaRenderLive(keepView = false) {
           ${cfArmed ? 'background:#b91c1c;color:#fff;border-color:#b91c1c' : 'background:#134e4a;color:#a7f3d0;border-color:#0f766e'}">
           ${cfArmed ? '● LIVE — click to STOP' : '▶ GO LIVE — real orders'}
         </button>
+        ${enterNowBtn}
         <span class="text-xs font-semibold" style="color:${cfArmed ? '#f87171' : '#64748b'}">
           ${cfArmed ? 'REAL ORDERS ARMED' : 'standby · not armed · no orders'}${dteNote}
         </span>

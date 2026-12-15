@@ -172,6 +172,7 @@ def _raises(msg):
 
 
 c = ctrl(kite=StubKite(), mode="live")
+c._entry_async = False                        # inline so the fail-safe assertions are synchronous
 c.marks[CE], c.marks[PE] = 30.0, 28.0
 fs = []
 c._fail_safe_flatten = lambda reason: fs.append(reason)
@@ -189,6 +190,7 @@ check("snapshot carries the alarm", bool(c.snapshot().get("margin_halt")), True)
 
 # a NON-margin rejection now ALSO fail-safe closes (a filled leg must never be abandoned)
 c2 = ctrl(kite=StubKite(), mode="live")
+c2._entry_async = False                        # inline so the fail-safe assertions are synchronous
 c2.marks[CE], c2.marks[PE] = 30.0, 28.0
 fs2 = []
 c2._fail_safe_flatten = lambda reason: fs2.append(reason)

@@ -36,8 +36,19 @@ INDEX_EXCHANGE = {"NIFTY": "NSE", "SENSEX": "BSE"}
 # raw CSV column positions we rely on (file has no header)
 _COL = {"desc": 1, "lot": 3, "symbol": 9, "underlying": 13, "strike": 15, "opt_type": 16}
 
+# In-memory parsed-master cache, keyed by (exchange, date). The master is immutable
+# for the trading day, but parsing it (read + per-row expiry parse of tens of thousands
+# of F&O rows) costs several seconds. Without this cache every find_symbol() call re-read
+# and re-parsed the whole file — the hedge picker calls it ~80 times, which turned a
+# wing selection into a ~5-minute stall (2026-12-15). Cache once; later calls are instant.
+_MASTER_CACHE: dict[tuple[str, str], pd.DataFrame] = {}
+
 
 def _load_master(exchange: str) -> pd.DataFrame:
+    key = (exchange, dt.date.today().isoformat())
+    cached = _MASTER_CACHE.get(key)
+    if cached is not None:
+        return cached
     cache = CACHE_DIR / f"{exchange}_{dt.date.today().isoformat()}.csv"
     if cache.exists():
         raw = pd.read_csv(cache, header=None, dtype=str)
@@ -59,7 +70,9 @@ def _load_master(exchange: str) -> pd.DataFrame:
         parts.str[1] + " " + parts.str[2] + " " + parts.str[3],
         format="%d %b %y", errors="coerce"
     ).dt.date
-    return df.dropna(subset=["expiry", "strike"])
+    df = df.dropna(subset=["expiry", "strike"])
+    _MASTER_CACHE[key] = df
+    return df
 
 
 def options(index: str) -> pd.DataFrame:

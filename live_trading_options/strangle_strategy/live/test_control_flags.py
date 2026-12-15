@@ -87,6 +87,18 @@ try:
     # a missing file is still the safe default
     c = read_control("BANKNIFTY", state_dir=tmp)
     check("missing file -> paper, not killed", (c["mode"], c["kill"]), ("paper", False))
+
+    # manual-entry "Enter now" one-shot stamp round-trips and is preserved by later writes
+    import time as _t
+    stamp = round(_t.time(), 3)
+    write_control("NIFTY", manual_entry=stamp, state_dir=tmp)
+    check("manual_entry stamp round-trips", read_control("NIFTY", state_dir=tmp)["manual_entry"], stamp)
+    # a later unrelated write (e.g. arming) must NOT wipe the stamp
+    write_control("NIFTY", mode="live", state_dir=tmp)
+    check("manual_entry survives a later arm write",
+          read_control("NIFTY", state_dir=tmp)["manual_entry"], stamp)
+    check("default has manual_entry=None when never set",
+          read_control("SENSEX", state_dir=tmp)["manual_entry"], None)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

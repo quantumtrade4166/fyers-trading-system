@@ -65,6 +65,26 @@ STATE_DIR = ROOT / "data" / "live_state"
 STATE_DIR.mkdir(parents=True, exist_ok=True)
 
 
+# ── hedge helpers (module-level: defined HERE, never imported from the sibling
+# `live/` package, which the broker-loader note warns resolves ambiguously) ──
+def _balanced_lot_sequence(start_lots: int) -> list:
+    """Lot counts to try on a margin reject, high→low, both legs kept equal."""
+    n = int(start_lots)
+    return list(range(n, 0, -1)) if n >= 1 else []
+
+
+def _pick_wings(chain: dict, short_ce: int, short_pe: int, premium: float) -> dict:
+    """From the chain {(strike,opt_type): ltp}, pick the CE wing ABOVE the short CE
+    and the PE wing BELOW the short PE whose LTP is NEAREST `premium` (tie → cheaper).
+    Returns {"ce": (strike, ltp) | None, "pe": (strike, ltp) | None}."""
+    ce = [(s, float(l)) for (s, ot), l in chain.items()
+          if ot == CE and l is not None and float(l) > 0 and (short_ce is None or s > short_ce)]
+    pe = [(s, float(l)) for (s, ot), l in chain.items()
+          if ot == PE and l is not None and float(l) > 0 and (short_pe is None or s < short_pe)]
+    near = lambda c: min(c, key=lambda sl: (abs(sl[1] - premium), sl[1])) if c else None
+    return {"ce": near(ce), "pe": near(pe)}
+
+
 class DNController:
     def __init__(self, index: str, date_str: str, expiry, dte: int, *,
                  params: dict, lot_size: int, kite=None, symbol_lookup=None,
@@ -145,6 +165,15 @@ class DNController:
         # try to cover, so a leg left behind is a naked short with nothing watching
         # it. Retried every tick, at a rising price, until the broker confirms.
         self.margin_halt = None                  # broker message, if funds ran out
+        # ── HEDGE umbrella + margin lot step-down ─────────────────────────────
+        # Buy far-OTM CE+PE wings (nearest hedge_premium) BEFORE the first short,
+        # hold all day, square at EOD once the shorts are flat. On a margin reject,
+        # step lots down (both legs equal) and retry. See the VWAP strangle twin.
+        self.hedge_premium = None                # ₹/wing from the dashboard; None = off
+        self.hedge_delay = 7                     # secs wings-first before the shorts
+        self.reduce_lots = True                  # step lots down on a margin reject
+        self.hedge = None                        # deployed-umbrella state dict (None = down)
+        self._entry_margin = False               # set by _open_leg(halt_on_margin=False)
         # set when the BROKER could not be confirmed flat. While this is set the day
         # is never 'done' and the tab shows an alarm — we do not assume safety.
         self.unconfirmed: dict | None = None
@@ -218,7 +247,13 @@ class DNController:
             m = c.get("mtm_stop")
             if isinstance(m, (int, float)) and m > 0:
                 self.max_loss = abs(float(m))
+            hp = c.get("hedge_premium")
+            self.hedge_premium = float(hp) if isinstance(hp, (int, float)) and hp > 0 else None
             self._sized_from_control = True
+        hd = c.get("hedge_delay")
+        if isinstance(hd, (int, float)) and hd >= 0:
+            self.hedge_delay = int(hd)
+        self.reduce_lots = bool(c.get("reduce_lots", True))
         if self.shadow:
             # size + max-loss track the live book so the comparison is like for
             # like, but arming and KILL are deliberately ignored — see __init__
@@ -735,10 +770,13 @@ class DNController:
                   otm_level=cand.get("otm_level"), reason=cand.get("why"))
         return leg
 
-    def _open_leg(self, leg: Leg, mark: float) -> bool:
+    def _open_leg(self, leg: Leg, mark: float, halt_on_margin: bool = True) -> bool:
         """Sell one leg and protect it. Returns True only when the leg ends up
         SHORT AND PROTECTED — any other outcome is unwound here, so the caller
-        never has to reason about a half-open leg."""
+        never has to reason about a half-open leg.
+
+        halt_on_margin=False lets the entry lot step-down intercept a margin reject
+        (it sets self._entry_margin and retries smaller) instead of killing the day."""
         # stamp the product BEFORE the order goes out, so the stop and every later
         # cover follow this leg even if the config changes under a running engine
         leg.product = leg.product or self.product
@@ -748,11 +786,14 @@ class DNController:
                       order=fill.order_id, status=fill.status,
                       why=(fill.message or "")[:160])
             if fill.margin:
-                # Out of funds. We cannot hold the shape the strategy requires, so
-                # do not limp on single-legged hoping the next window fixes it —
-                # that is exactly what happened on 2026-08-25 and it ran unattended
-                # for hours. Close what we still have and stop for the day.
-                self._margin_halt(fill.message)
+                if halt_on_margin:
+                    # Out of funds. We cannot hold the shape the strategy requires, so
+                    # do not limp on single-legged hoping the next window fixes it —
+                    # that is exactly what happened on 2026-08-25 and it ran unattended
+                    # for hours. Close what we still have and stop for the day.
+                    self._margin_halt(fill.message)
+                else:
+                    self._entry_margin = True      # entry step-down will retry smaller
             return False
         leg.mark_filled(fill.order_id, fill.price, fill.time)
         oid, ok, at_broker, limit = self.executor.place_stop(leg, self.sl)
@@ -909,6 +950,106 @@ class DNController:
         else:
             self._fresh_entry(f"window {key} — re-open after flat")
 
+    # ── mid-day margin survival: trim both legs to an equal smaller size ──
+    def _shrink_leg_to(self, leg: Leg, new_lots: int) -> bool:
+        """Reduce an already-open short leg to `new_lots`, keeping it protected the
+        whole way: cancel its resting stop, buy back ONLY the excess lots, book that
+        bought-back slice to history (so realized P&L stays exact), then re-arm a stop
+        for the smaller size. Returns True when the leg is live, protected and trimmed;
+        False if it could not be done safely (the caller then halts the day).
+
+        The cancel-before-buy order and the three-way cancel result are the same
+        hard-won safety as `_cover`: a stop left resting, or a blind buy into an
+        UNKNOWN cancel, is exactly how a trim could become a naked long."""
+        target = self.lot_size * new_lots
+        excess = leg.qty - target
+        if excess <= 0:
+            return True
+        ex = self.executor
+        state = ex.cancel_stop(leg)
+        if state == ex.STOP_FILLED:
+            # the exchange stop fired while we were cancelling — the WHOLE leg is
+            # already covered. Buy nothing; record it and let the caller halt.
+            f = ex.stop_fill(leg)
+            px = (f.price if f and f.price is not None else leg.sl_trigger)
+            leg.mark_stopped(px, (f.time if f else None) or self._hm())
+            self.position.retire(leg.opt_type)
+            self._log("rebalance_abort", side=leg.opt_type,
+                      note="open leg stopped out during trim — not buying again")
+            return False
+        if state == ex.STOP_UNKNOWN:
+            # cannot confirm the stop is gone; buying could double-cover. Leave the
+            # leg exactly as it is (still protected) and halt rather than risk it.
+            self._log("rebalance_abort", side=leg.opt_type,
+                      note="stop state unknown — refusing to trim")
+            return False
+        # stop confirmed gone — the leg is briefly unprotected while we trim it
+        leg.mark_unprotected(self._hm())
+        fill = ex.buy(leg, self._mark(leg) or leg.entry_price,
+                      kind="rebalance_trim", qty=excess)
+        if not fill.ok:
+            # could not buy the slice back — re-protect at full size and bail
+            oid, ok, at_broker, limit = ex.place_stop(leg, self.sl)
+            if ok:
+                leg.mark_protected(oid, self.sl, at_broker, limit, self._hm())
+            self._log("rebalance_trim_failed", side=leg.opt_type, want=excess,
+                      status=fill.status, note="leg left at full size — halting")
+            return False
+        # book the bought-back slice as a closed leg so realized() stays exact
+        trimmed = Leg(leg.opt_type, leg.strike, leg.tradingsymbol, excess,
+                      exchange=leg.exchange, otm_level=leg.otm_level,
+                      reason="rebalance trim")
+        trimmed.product = leg.product
+        trimmed.entry_order_id = leg.entry_order_id
+        trimmed.entry_price = leg.entry_price
+        trimmed.entry_time = leg.entry_time
+        trimmed.mark_closed(fill.price, "rebalance trim (margin step-down)",
+                            order_id=fill.order_id, time_str=self._hm())
+        self.position.history.append(trimmed)
+        # shrink the live leg and re-arm its stop at the smaller size
+        leg.qty = target
+        oid, ok, at_broker, limit = ex.place_stop(leg, self.sl)
+        if not ok:
+            # trimmed but now unprotected — cover the remainder; never run naked
+            self._log("rebalance_stop_failed", side=leg.opt_type,
+                      note="stop would not re-place after trim — covering remainder")
+            self._cover_and_retire(leg, "rebalance: stop would not re-place")
+            return False
+        leg.mark_protected(oid, self.sl, at_broker, limit, self._hm())
+        self._log("leg_trimmed", side=leg.opt_type, strike=leg.strike,
+                  to_lots=new_lots, to_qty=target, bought_back=excess,
+                  at=fill.price, realized=trimmed.pnl())
+        return True
+
+    def _open_reentry_with_stepdown(self, new_leg: Leg, prem: float,
+                                    open_leg: Leg) -> bool:
+        """Open a re-entry / adjustment leg while the opposite leg (`open_leg`) is
+        already on. On a MARGIN reject, trim BOTH the open leg and this new leg to an
+        equal smaller lot count and retry, until it fits — or, at one lot, halt the
+        day. This is what lets DN survive a mid-day margin shortfall instead of
+        squaring off, and it always leaves the two legs balanced.
+
+        The open leg is brought DOWN first (which itself frees margin), then the new
+        leg is sized to match — so the pair can only ever end equal."""
+        attempts = _balanced_lot_sequence(self.lots) if self.reduce_lots else [self.lots]
+        for lots in attempts:
+            if lots != self.lots:
+                if not (open_leg and open_leg.is_live
+                        and self._shrink_leg_to(open_leg, lots)):
+                    break                         # cannot trim safely — halt below
+                self.lots, self.qty = lots, self.lot_size * lots
+                new_leg.qty = self.qty
+                self._log("lots_reduced", lots=lots, qty=self.qty,
+                          reason="margin step-down (mid-day re-entry)")
+            self._entry_margin = False
+            if self._open_leg(new_leg, prem, halt_on_margin=False):
+                return True
+            if not self._entry_margin:
+                return False                      # non-margin fail — already unwound
+            # margin reject: fall through to the next (smaller) lot count
+        self._margin_halt("re-entry margin shortfall after lot step-down")
+        return False
+
     def _adjust(self, key: str, small_side: str):
         """Replace the smaller leg with one just below the open leg's premium.
 
@@ -946,7 +1087,7 @@ class DNController:
 
         if not self._cover_and_retire(small_leg, f"adjustment {key} — 2x rule"):
             return              # old leg still open — do NOT stack a new one on top
-        if self._open_leg(new_leg, cand["premium"]):
+        if self._open_reentry_with_stepdown(new_leg, cand["premium"], open_leg):
             self.position.set_leg(new_leg)
         else:
             self._log("adjust_incomplete", window=key, side=small_side,
@@ -976,20 +1117,134 @@ class DNController:
         self._log("reentry", window=key, side=side, strike=cand["strike"],
                   premium=cand["premium"], below=open_prem,
                   sl_gated=cand.get("sl_gated"))
-        if self._open_leg(leg, cand["premium"]):
+        if self._open_reentry_with_stepdown(leg, cand["premium"], open_leg):
             self.position.set_leg(leg)
         self._record_equity()
         self.persist()
 
+    # ── HEDGE umbrella: buy long wings before the first short, square at EOD ──
+    _HEDGE_TAG = "dnhedge"      # own tag — wings are NEVER netted into the dnstrangle book
+
+    def _deploy_hedge(self, picks: dict) -> bool:
+        """Raise the protective umbrella: BUY a far-OTM CE + PE each trading nearest
+        `hedge_premium`, FURTHER OTM than the short strikes, same lots. Returns True
+        only when BOTH wings are up (live: filled; paper: simulated) — a half-hedge is
+        never 'up', so the strategy will not short without it."""
+        if self.hedge and self.hedge.get("up"):
+            return True
+        wings = _pick_wings(self.chain, picks[CE]["strike"], picks[PE]["strike"], self.hedge_premium)
+        if not wings["ce"] or not wings["pe"]:
+            self._log("hedge_pick_failed", premium=self.hedge_premium,
+                      ce=bool(wings["ce"]), pe=bool(wings["pe"]))
+            return False
+        ce_strike, ce_ltp = wings["ce"]
+        pe_strike, pe_ltp = wings["pe"]
+        ce_leg = self._build_leg(CE, {"strike": ce_strike, "why": "hedge wing"})
+        pe_leg = self._build_leg(PE, {"strike": pe_strike, "why": "hedge wing"})
+        if ce_leg is None or pe_leg is None:
+            self._log("hedge_build_failed", ce=bool(ce_leg), pe=bool(pe_leg))
+            return False
+        ce_leg.product = pe_leg.product = self.product
+        live = self.executor.is_live
+        h = {"ce_strike": ce_strike, "pe_strike": pe_strike,
+             "ce_symbol": ce_leg.tradingsymbol, "pe_symbol": pe_leg.tradingsymbol,
+             "ce_entry": round(ce_ltp, 2), "pe_entry": round(pe_ltp, 2),
+             "premium": self.hedge_premium, "qty": self.qty, "lots": self.lots,
+             "live": live, "up": False, "squared": False, "t": self._hm()}
+        if not live:
+            h.update(up=True, paper=True, cost=round((ce_ltp + pe_ltp) * self.qty, 2))
+            self.hedge = h
+            self._log("hedge_deployed", paper=True, ce=f"{ce_strike}@{ce_ltp}",
+                      pe=f"{pe_strike}@{pe_ltp}", cost=h["cost"])
+            self.persist()
+            return True
+        ce_fill = self.executor.buy(ce_leg, ce_ltp, kind="hedge_open", tag=self._HEDGE_TAG)
+        pe_fill = self.executor.buy(pe_leg, pe_ltp, kind="hedge_open", tag=self._HEDGE_TAG)
+        if ce_fill.ok and pe_fill.ok:
+            h.update(up=True, ce_fill=ce_fill.price, pe_fill=pe_fill.price,
+                     cost=round((ce_fill.price + pe_fill.price) * self.qty, 2))
+            self.hedge = h
+            self._log("hedge_deployed", ce=f"{ce_strike}@{ce_fill.price}",
+                      pe=f"{pe_strike}@{pe_fill.price}", cost=h["cost"])
+            self.persist()
+            return True
+        # a wing did not fill — unwind any single filled wing (never half-hedged, never a
+        # stray long) and report failure so NO naked short is placed.
+        if ce_fill.ok:
+            self.executor.sell(ce_leg, ce_fill.price, tag=self._HEDGE_TAG)
+        if pe_fill.ok:
+            self.executor.sell(pe_leg, pe_fill.price, tag=self._HEDGE_TAG)
+        self._log("hedge_incomplete", ce=ce_fill.ok, pe=pe_fill.ok, premium=self.hedge_premium)
+        return False
+
+    def _square_hedge(self, reason: str):
+        """Take the umbrella down — SELL both wings — AFTER the shorts are flat. Paper
+        simulates at the live chain LTP. Idempotent; no-op when no hedge is up."""
+        h = self.hedge
+        if not h or not h.get("up") or h.get("squared"):
+            return
+        qty = h["qty"]
+        if not h.get("live"):
+            ce_x = self.chain.get((h["ce_strike"], CE)); pe_x = self.chain.get((h["pe_strike"], PE))
+            ce_x = float(ce_x) if ce_x is not None else 0.0
+            pe_x = float(pe_x) if pe_x is not None else 0.0
+            h.update(ce_exit=round(ce_x, 2), pe_exit=round(pe_x, 2), up=False, squared=True,
+                     pnl=round(((ce_x - h["ce_entry"]) + (pe_x - h["pe_entry"])) * qty, 2))
+            self._log("hedge_squared", paper=True, pnl=h["pnl"], reason=reason[:90])
+            self.persist()
+            return
+        exits = {}
+        for side, strike, entry in ((CE, h["ce_strike"], h["ce_entry"]),
+                                    (PE, h["pe_strike"], h["pe_entry"])):
+            leg = self._build_leg(side, {"strike": strike, "why": "hedge square"})
+            if leg is None:
+                exits[side] = None
+                continue
+            leg.product = self.product
+            mark = self.chain.get((strike, side)) or entry
+            f = self.executor.sell(leg, mark, tag=self._HEDGE_TAG)
+            exits[side] = f.price if f.ok else None
+        ce_x, pe_x = exits.get(CE), exits.get(PE)
+        h.update(ce_exit=ce_x, pe_exit=pe_x, up=False, squared=True,
+                 pnl=round((((ce_x or 0) - h["ce_entry"]) + ((pe_x or 0) - h["pe_entry"])) * qty, 2))
+        self._log("hedge_squared", pnl=h["pnl"], ce_exit=ce_x, pe_exit=pe_x, reason=reason[:90])
+        if ce_x is None or pe_x is None:
+            self._log("hedge_square_incomplete", ce=ce_x, pe=pe_x, note="CHECK BROKER")
+        self.persist()
+
+    def _place_strangle_once(self, picks: dict) -> str:
+        """Place BOTH legs atomically at the current self.qty. Returns 'ok', 'margin'
+        (funds shortfall — caller steps lots down), or 'fail' (already unwound+logged)."""
+        legs = {}
+        for side in (CE, PE):
+            leg = self._build_leg(side, picks[side])
+            if leg is None:
+                self._unwind(legs, "leg could not be built")
+                return "fail"
+            if not self._open_leg(leg, picks[side]["premium"], halt_on_margin=False):
+                # ATOMIC ENTRY: one leg failed -> immediately close whatever opened
+                self._unwind(legs, f"{side} leg failed — no incomplete strangles")
+                return "margin" if self._entry_margin else "fail"
+            legs[side] = leg
+        for side, leg in legs.items():
+            self.position.set_leg(leg)
+        self._log("entry_complete",
+                  ce=f"{legs[CE].strike}@{legs[CE].entry_price}",
+                  pe=f"{legs[PE].strike}@{legs[PE].entry_price}",
+                  combined=round((legs[CE].entry_price or 0) + (legs[PE].entry_price or 0), 2))
+        self._record_equity()
+        self.persist()
+        return "ok"
+
     def _fresh_entry(self, reason: str):
-        """Open a complete strangle at the target premium — both legs or neither."""
+        """Open a complete strangle at the target premium — both legs or neither.
+        Raises the hedge umbrella FIRST (if armed) and steps lots down on a margin reject."""
         if self.fresh_entries >= self.max_fresh:
             self._log("entry_blocked", reason=f"max {self.max_fresh} fresh entries reached")
             return
         if self.atm is None or not self.chain:
             self._log("entry_blocked", reason="no chain/spot yet")
             return
-        self.fresh_entries += 1
 
         picks = {}
         for side in (CE, PE):
@@ -1001,31 +1256,37 @@ class DNController:
                 return
             picks[side] = c
 
+        # HEDGE umbrella FIRST: wings up before any short, else no entry. Runs in PAPER
+        # too (simulated from the chain) so the umbrella is rehearsed before arming.
+        if self.hedge_premium and not (self.hedge and self.hedge.get("up")):
+            if not self._deploy_hedge(picks):
+                self._log("entry_blocked", reason="hedge wings not up — no naked short")
+                return
+            if self.executor.is_live and self.hedge_delay and self.hedge_delay > 0:
+                import time as _t
+                _t.sleep(min(int(self.hedge_delay), 30))   # wings-first lead (live only)
+
+        self.fresh_entries += 1
         self._log("entry_start", reason=reason, spot=self.spot, atm=self.atm,
                   target=self.target, sl=self.sl, qty=self.qty,
                   ce=f"{picks[CE]['strike']}@{picks[CE]['premium']}",
                   pe=f"{picks[PE]['strike']}@{picks[PE]['premium']}")
 
-        legs = {}
-        for side in (CE, PE):
-            leg = self._build_leg(side, picks[side])
-            if leg is None:
-                self._unwind(legs, "leg could not be built")
+        attempts = _balanced_lot_sequence(self.lots) if self.reduce_lots else [self.lots]
+        for lots in attempts:
+            if lots != self.lots:
+                self.lots, self.qty = lots, self.lot_size * lots
+                self._log("lots_reduced", lots=lots, qty=self.qty, reason="margin step-down")
+            self._entry_margin = False
+            st = self._place_strangle_once(picks)
+            if st == "ok":
                 return
-            if not self._open_leg(leg, picks[side]["premium"]):
-                # ATOMIC ENTRY: one leg failed -> immediately close whatever opened
-                self._unwind(legs, f"{side} leg failed — no incomplete strangles")
+            if st == "margin" and self.reduce_lots and lots > 1:
+                continue                          # step down, retry both legs equal
+            if st == "margin":                    # exhausted the ladder — now halt the day
+                self._margin_halt("entry margin shortfall after lot step-down")
                 return
-            legs[side] = leg
-
-        for side, leg in legs.items():
-            self.position.set_leg(leg)
-        self._log("entry_complete",
-                  ce=f"{legs[CE].strike}@{legs[CE].entry_price}",
-                  pe=f"{legs[PE].strike}@{legs[PE].entry_price}",
-                  combined=round((legs[CE].entry_price or 0) + (legs[PE].entry_price or 0), 2))
-        self._record_equity()
-        self.persist()
+            return                                # non-margin fail — already unwound + logged
 
     def _unwind(self, legs: dict, reason: str):
         """Close every leg that opened during a failed entry. This is what makes
@@ -1164,6 +1425,9 @@ class DNController:
         # really holds (short OR an over-covered long), and never conclude flat from
         # a read that failed.
         self._verify_flat_with_broker(reason)
+        # umbrella comes down ONLY now that the shorts are confirmed flat — a short is
+        # never left without its wing. (paper + live; no-op when no hedge is up)
+        self._square_hedge(reason)
         self._record_equity()
         self.persist()
 
@@ -1342,6 +1606,7 @@ class DNController:
             "sl_step_i": self.sl_step_i, "sl_arm_gap": self.sl_arm_gap,
             "qty": self.qty, "lots": self.lots, "lot_size": self.lot_size,
             "max_loss": self.max_loss,
+            "hedge": self.hedge, "hedge_premium": self.hedge_premium,
             "spot": self.spot, "atm": self.atm,
             "position": self.position.to_dict(m),
             "entered": self.entered, "fresh_entries": self.fresh_entries,
