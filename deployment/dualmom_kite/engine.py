@@ -250,10 +250,20 @@ def execute(run: dict, kite) -> dict:
                   f"{len(orders)} filled")
         if run["halted"]:
             return run
-        if leg == "SELL" and any(r["status"] != "FILLED" for r in placed):
-            run["halted"] = "not every SELL filled - buys NOT sent (cash unconfirmed)"
-            _log(run, run["halted"])
-            return run
+        if leg == "SELL":
+            # `placed` holds ONLY the orders the broker accepted. On 2026-12-16
+            # all 28 sells were rejected outright (CDSL authorisation missing),
+            # so `placed` was EMPTY, any() over it was False, and 21 buys went
+            # out against proceeds that never arrived - Rs 53,566 bought with
+            # money the strategy did not have. Measure the whole leg, not the
+            # part that reached the order book.
+            want = sum(o["qty"] for o in orders)
+            got = sum(r.get("filled_qty") or 0 for r in placed)
+            if got < want:
+                run["halted"] = (f"SELL leg filled {got} of {want} share(s) - "
+                                 f"buys NOT sent (cash unconfirmed)")
+                _log(run, run["halted"])
+                return run
     return run
 
 

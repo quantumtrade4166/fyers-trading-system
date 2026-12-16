@@ -224,8 +224,8 @@ class Gateway:
             for t in ticks:
                 tok = t[0]
                 cur = self.last.get(tok)
-                if cur is not None and t[10] and cur[10] and t[10] < cur[10] - 5 and t[10] < now - 60:
-                    continue                           # 25-Nov: an OLDER price (reconnect replay) never overwrites
+                if cur is not None and C.older_tick(t[10], cur[10], self.last_at.get(tok), now):
+                    continue                           # an OLDER price (late source / reconnect replay) never overwrites
                 cur = cur or [tok] + [None] * 11
                 for i in range(1, 12):
                     if t[i] is not None:

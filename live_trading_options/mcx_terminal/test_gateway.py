@@ -175,6 +175,16 @@ def test_mtm_guard_fires_from_gateway_ticks():
           (n, k.sent[-1:]))
 
 
+def test_late_source_price_dropped():
+    gw, k, ce, pe = _gw("late")
+    now = int(time.time())
+    gw.on_ticks([(ce.token, 97.4, 97.1, 97.4, 2, 2, None, None, None, None, now, None, None)])
+    gw.on_ticks([(ce.token, 99.4, 99.4, 99.7, None, None, None, None, None, None, now - 18, None, None)])
+    check("gateway drops an 18-s-old price", gw.last[ce.token][1] == 97.4 and gw.last[ce.token][3] == 97.4, gw.last[ce.token])
+    gw.last_at[ce.token] -= 61
+    gw.on_ticks([(ce.token, 96.0, 95.8, 96.0, None, None, None, None, None, None, now - 5, None, None)])
+    check("gateway takes the other source once the newer is quiet", gw.last[ce.token][1] == 96.0)
+
 def test_daily_restart_time():
     born = dt.datetime(2026, 11, 19, 22, 30, tzinfo=G.IST)
     r = G.next_restart(born)
@@ -188,6 +198,7 @@ if __name__ == "__main__":
     test_snapshot_and_push()
     test_http_secret()
     test_mtm_guard_fires_from_gateway_ticks()
+    test_late_source_price_dropped()
     test_daily_restart_time()
     print(f"{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

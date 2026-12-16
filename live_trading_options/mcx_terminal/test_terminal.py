@@ -605,6 +605,27 @@ def test_engine_records_only_visible_changes():
     check("repeats not recorded", len(e.rec.ticks) == 2, len(e.rec.ticks))
 
 
+def test_engine_drops_late_source_prices():
+    """15-Dec: Kite copy ~18 s behind Kotak flipped every price back and forth (MTM +/-1,000)."""
+    import tempfile, time as _t
+    from live_trading_options.mcx_terminal import recorder as R
+    from live_trading_options.mcx_terminal.server import Engine
+    e = Engine()
+    e.rec = R.DayRecorder(day="2099-01-03", folder=Path(tempfile.mkdtemp()))
+    e.rec._stop.set()
+    now = int(_t.time())
+    e.on_ticks([(9, 97.4, 97.1, 97.4, 2, 2, None, None, None, None, now, None, None)])          # Kotak, live
+    e.on_ticks([(9, 99.4, 99.4, 99.7, None, None, None, None, None, None, now - 18, None, None)])  # Kite, 18 s late
+    check("18-s-old price dropped", e.ltp(9) == 97.4 and e.last[9][2] == 97.1, e.last[9])
+    e.on_ticks([(9, 97.6, 97.4, 97.6, None, None, None, None, None, None, now, None, None)])     # same second: kept
+    check("same-second price from the other source kept", e.ltp(9) == 97.6, e.last[9])
+    e.on_ticks([(9, 98.0, 97.8, 98.0, None, None, None, None, None, None, now + 1, None, None)])
+    check("newer price kept", e.ltp(9) == 98.0)
+    e._rx[9] -= 61                                                # the newer source went quiet 61 s
+    e.on_ticks([(9, 96.0, 95.8, 96.0, None, None, None, None, None, None, now - 5, None, None)])
+    check("other source taken again once the newer one is quiet", e.ltp(9) == 96.0, e.last[9])
+
+
 def test_replay_builder_file():
     import tempfile
     import base64

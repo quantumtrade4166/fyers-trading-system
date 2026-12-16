@@ -145,6 +145,23 @@ MODE = "PAPER"              # start-up mode; LIVE only when the OWNER arms it on
 PAPER_CARRY = False          # paper positions do NOT carry to the next day (daily reset at RESET_AT)
 MKT_BUFFER_PCT = 1.0        # "market" = limit at best ask/bid +/- this % (Kotak takes no MARKET orders; the MCX desk is set to 2% in its settings.json, owner 18-Nov)
 MKT_MIN_TICKS = 5           # ... but never less than this many ticks (0.5 on CRUDEOIL): cheap options still fill
+
+# 16-Dec-2026: prices come from Kotak AND Kite (tick bus). On 15-Dec the Kite copy ran ~18 s behind, and the
+# old rule only dropped prices over a minute old - so every second the screen, the MTM curve and the chain
+# flipped between the live price and the 18-s-old one (CRUDE MTM jumping +/-1,000 every few seconds).
+# Now a price stamped older (exchange time) than the one we hold is dropped while the held one is still
+# arriving; if the newer source goes quiet for HELD_FRESH_S, the other one's prices are taken again.
+# (10 s first: quiet deep-ITM strikes still flipped between the two sources every ~12 s on the chain.)
+HELD_FRESH_S = 60.0
+
+
+def older_tick(new_t, held_t, held_rx, now) -> bool:
+    """True = drop this tick: its exchange time is before the held price's, and the held price was received
+    within HELD_FRESH_S. A held time far in the future (bad clock) never blocks."""
+    if not new_t or not held_t or held_t > now + 30:
+        return False
+    return new_t < held_t and bool(held_rx) and now - held_rx < HELD_FRESH_S
+
 # EXITS (closing orders, EXIT ALL / row exits): the price cap is never closer than this % through the touch.
 # 23-Nov-2026 17:43: silver fell ~6 % in 2 s, the three put buy-backs (capped 2 % over the ask) rested 1.4 s and
 # filled ~Rs 1.5k worse. A cap is only a ceiling - the exchange still fills at the best price resting there - so a

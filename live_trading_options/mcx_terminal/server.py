@@ -108,6 +108,7 @@ class Engine:
         self.sessions = SessionHolder()
         self.universe: I.Universe | None = None
         self.last: dict[int, list] = {}            # token -> latest tick (12 fields, what screens get)
+        self._rx: dict[int, float] = {}            # token -> when its held price was received (older_tick)
         self.depth: dict[int, tuple] = {}          # token -> (bids, asks) 5 levels, engine-only
         self.pending: dict[int, list] = {}
         self.flush_scheduled = False
@@ -620,8 +621,9 @@ class Engine:
                 if tok in self._spot_toks and not t[1]:
                     continue                           # an index packet with no price (feed after hours): keep the last
                 cur = self.last.get(tok)
-                if cur is not None and t[10] and cur[10] and t[10] < cur[10] - 5 and t[10] < now_s - 60:
-                    continue                           # 25-Nov: an OLDER price (reconnect replay) never overwrites
+                if cur is not None and C.older_tick(t[10], cur[10], self._rx.get(tok), now_s):
+                    continue                           # an OLDER price (late source / reconnect replay) never overwrites
+                self._rx[tok] = now_s
                 if cur is None:
                     cur = [tok, None, None, None, None, None, None, None, None, None, None, None]
                 # merge: a lite tick has None for fields it does not carry
